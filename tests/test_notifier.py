@@ -260,7 +260,7 @@ class TestClockSkewRecovery(unittest.TestCase):
         joined = "\n".join(cm.output)
         self.assertEqual(len(self.payloads), 1)
         self.assertNotIn("no server time available", joined)
-        self.assertIn("check the signing secret", joined)
+        self.assertIn("signing secret does not match", joined)
         self.assertIn("19021", joined)  # real body surfaced, not discarded
 
 

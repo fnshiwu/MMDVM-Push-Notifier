@@ -58,14 +58,14 @@ class Hardware:
         # None means "unreadable"; "0.0" is a legitimate fully-idle reading and
         # must NOT fall through to spawning `top` (idle is the common case here).
         # None 表示读不到；"0.0" 是合法的完全空闲读数，不能因此去 spawn top。
-        try:
-            result_str = self._cpu_from_proc_stat()
-            if result_str is not None:
-                self._last_cpu_read = now
-                self._cached_cpu = result_str
-                return result_str
-        except Exception as e:
-            logging.getLogger(__name__).debug(f"/proc/stat read failed: {e}")
+        # _cpu_from_proc_stat already swallows its own exceptions and returns
+        # None on failure, so no outer try/except is needed here.
+        # _cpu_from_proc_stat 内部已吞异常并在失败时返回 None，此处无需再包 try/except。
+        result_str = self._cpu_from_proc_stat()
+        if result_str is not None:
+            self._last_cpu_read = now
+            self._cached_cpu = result_str
+            return result_str
 
         # Fallback: top | 兜底：top
         try:

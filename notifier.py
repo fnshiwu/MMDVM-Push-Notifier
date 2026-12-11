@@ -464,12 +464,25 @@ class PushService:
                 # 已用可信服务器时间签名仍失败，时钟不再是原因：报出真实原因
                 # （密钥/Webhook 不符或传输失败），不要误报成"没有服务器时间"。
                 if ok2:
+                    # A trustworthy server timestamp still got rejected: for a
+                    # signed webhook that almost always means a 19021 from a
+                    # changed secret; surface the real code so other business
+                    # errors (rate limit, etc.) stay visible too.
+                    # 可信服务器时间仍被拒：签名型 webhook 几乎都是密钥变动导致的 19021；
+                    # 透传真实业务码，限流等其它错误也能看清。
                     log.error("Feishu rejected push even with server time "
-                              "(local clock broken): check the signing secret "
+                              "(local clock broken): if code 19021, the signing "
+                              "secret does not match — re-check the bot secret "
                               "and webhook. Response: %s", body2[:200])
                 else:
+                    # Transport failure: _http_post already logged the concrete
+                    # cause ("All attempts failed for <url>"); body2 is empty
+                    # here, so just mark the outcome without repeating it.
+                    # 传输失败：_http_post 已记录具体原因，此处 body2 为空，
+                    # 只标记结果、不重复打印空信息。
                     log.error("Feishu push failed with server time "
-                              "(local clock broken), transport error: %s", body2[:200])
+                              "(local clock broken): transport error (see prior "
+                              "log line for the cause)")
                 return False
 
             ok, body = sign_and_send(local_ts)
