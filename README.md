@@ -18,6 +18,12 @@
 
 面向 Pi-Star 的长期稳定运行场景设计，已在 **Pi-Star 4.3.7（Debian 12 Bookworm）** 实机验证，并向下兼容 **Pi-Star 4.2.x（Bullseye）**。
 
+> **v3.6.7 更新重点（审计修复版）**
+> * 修复 CPU 占用采集：完全空闲的合法 `0.0%` 不再被误判为读取失败，空闲时不再 spawn `top` 子进程（此前空闲场景反而每次都 spawn，抵消极化效果）
+> * 修正飞书冷启动重签失败时的错误提示：已取到服务器时间但重签被拒时，不再误报「没有服务器时间」，而是明确提示核对签名密钥/Webhook 并透传响应体
+> * 修正飞书签名时间戳函数的注释，与「只检查下界、未来偏差由 19021 分支兜底」的实际逻辑一致
+> * 新增 4 项测试，测试从 112 项增加到 116 项
+>
 > **v3.6.6 更新重点（性能优化版）**
 > * 飞书签名时间戳加边界保护：冷启动无 RTC、墙钟明显非法（早于 2020 年）时跳过注定失败的签名请求，直接用服务器时间重签，少一次无效往返
 > * TLS 上下文（校验/不校验）改为一次构建、全局复用，免去重试时反复加载系统 CA 证书库；不校验的上下文不再加载 CA，更轻量
@@ -277,6 +283,12 @@ sudo bash uninstall.sh
 
 Designed for long-term, unattended operation on Pi-Star systems. Validated on **Pi-Star 4.3.7 (Debian 12 Bookworm)** and still compatible with **Pi-Star 4.2.x (Bullseye)**.
 
+> **v3.6.7 — audit fixes**
+> * CPU sampling: a legitimate fully-idle `0.0%` reading is no longer treated as a read failure, so an idle Pi no longer spawns a `top` subprocess on every refresh
+> * Feishu cold-boot retry: when a server timestamp was available but re-signing was rejected, the log no longer falsely claims "no server time available"; it now names the signing secret/webhook and surfaces the response body
+> * Aligned the signing-timestamp docstring with the real logic (lower bound only; future skew is handled by the 19021 retry path)
+> * Added 4 tests; suite grows from 112 to 116
+>
 > **v3.6.6 — performance optimizations**
 > * Feishu signing now guards the timestamp: on a cold boot without an RTC, when the wall clock is clearly invalid (before 2020) it skips the doomed signed attempt and signs directly with server time, saving one wasted round-trip.
 > * TLS contexts (verified/insecure) are built once and reused globally, avoiding repeated loading of the system CA store on retries; the insecure context no longer loads CAs at all.
