@@ -18,6 +18,11 @@
 
 面向 Pi-Star 的长期稳定运行场景设计，已在 **Pi-Star 4.3.7（Debian 12 Bookworm）** 实机验证，并向下兼容 **Pi-Star 4.2.x（Bullseye）**。
 
+> **v3.6.8 更新重点（代码清理版）**
+> * 删除 CPU 采集里一处不可达的 `try/except`（`/proc/stat` 读取函数内部已吞异常返回 `None`，外层再包一层实为死代码）
+> * 飞书冷启动重签被拒的日志更精确：19021 时明确指向「签名密钥不匹配」，并透传真实业务码，限流等其他错误也清晰可见
+> * 飞书传输失败日志不再打印空响应体，改为指引查看上一条已含具体原因（`All attempts failed`）的日志行
+>
 > **v3.6.7 更新重点（审计修复版）**
 > * 修复 CPU 占用采集：完全空闲的合法 `0.0%` 不再被误判为读取失败，空闲时不再 spawn `top` 子进程（此前空闲场景反而每次都 spawn，抵消极化效果）
 > * 修正飞书冷启动重签失败时的错误提示：已取到服务器时间但重签被拒时，不再误报「没有服务器时间」，而是明确提示核对签名密钥/Webhook 并透传响应体
@@ -283,6 +288,11 @@ sudo bash uninstall.sh
 
 Designed for long-term, unattended operation on Pi-Star systems. Validated on **Pi-Star 4.3.7 (Debian 12 Bookworm)** and still compatible with **Pi-Star 4.2.x (Bullseye)**.
 
+> **v3.6.8 — code cleanup**
+> * Removed an unreachable `try/except` around the `/proc/stat` CPU read (the reader already swallows exceptions and returns `None`, so the outer guard was dead code)
+> * Feishu cold-boot rejection logging is now more precise: a `19021` explicitly points to a signing-secret mismatch, while the real business code is surfaced so other errors (rate limits, etc.) stay visible
+> * The Feishu transport-failure log no longer prints an empty response body; it points to the preceding log line that already carries the concrete cause (`All attempts failed`)
+>
 > **v3.6.7 — audit fixes**
 > * CPU sampling: a legitimate fully-idle `0.0%` reading is no longer treated as a read failure, so an idle Pi no longer spawns a `top` subprocess on every refresh
 > * Feishu cold-boot retry: when a server timestamp was available but re-signing was rejected, the log no longer falsely claims "no server time available"; it now names the signing secret/webhook and surfaces the response body
