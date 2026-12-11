@@ -392,16 +392,21 @@ class PushService:
     def _local_timestamp(now: Optional[float] = None) -> Optional[str]:
         """Return a sane epoch-seconds string for Feishu signing.
 
-        On a cold-booted Pi without an RTC the wall clock can read 1970 (or a
-        wildly future value) until NTP corrects it; sending that as the signing
-        timestamp guarantees a 19021 and wastes a retry round-trip. Return None
-        for such clearly-broken values so the caller can fall back to server time.
-        冷启动无 RTC 时墙钟可能读到 1970 或离谱的未来值；直接用于签名必然 19021。
-        对这类明显非法值返回 None，让调用方改走服务器时间重签。
+        On a cold-booted Pi without an RTC the wall clock can read 1970 until
+        NTP corrects it; signing with that timestamp guarantees a 19021 and
+        wastes a retry round-trip. Return None for such a broken clock so the
+        caller can go straight to server time. A future-skewed clock is left to
+        the 19021 retry path, which re-signs with the server's Date header.
+        冷启动无 RTC 时墙钟可能读到 1970；直接用于签名必然 19021 并浪费往返。
+        对这种坏时钟返回 None，让调用方直接用服务器时间。未来偏差交给 19021
+        分支用服务器 Date 头重签兜底。
         """
         ts = int(now if now is not None else time.time())
-        # Real "now" is always >= 2020 and never beyond a plausible system clock;
-        # the upper bound uses a fixed reference so a skewed clock can't pass itself.
+        # Only a lower bound is checked here: a real "now" is always >= 2020.
+        # A future-skewed clock is intentionally NOT rejected — Feishu flags it
+        # with 19021 and the caller re-signs using the server's Date header.
+        # 这里只检查下界：合法的"现在"必然 >= 2020。未来偏差故意不在此拦截，
+        # 由飞书 19021 分支用服务器 Date 头重签兜底。
         if ts < MIN_PLAUSIBLE_TS:
             return None
         return str(ts)
@@ -442,14 +447,29 @@ class PushService:
                 log.warning("Local clock implausible (no RTC / NTP pending); "
                             "using server time for signed Feishu push")
                 server_ts = cls._server_timestamp() or cls._probe_server_timestamp()
-                if server_ts:
-                    ok2, body2 = sign_and_send(server_ts)
-                    if ok2 and cls._json_field(body2, "code", "StatusCode") in (0, "0"):
-                        log.info("Feishu push delivered using server time; "
-                                 "enable NTP to avoid future mismatches")
-                        return True
-                log.error("Feishu push skipped: local clock broken and no server "
-                          "time available")
+                if not server_ts:
+                    log.error("Feishu push skipped: local clock broken and no "
+                              "server time available (enable NTP to fix the clock)")
+                    return False
+
+                ok2, body2 = sign_and_send(server_ts)
+                if ok2 and cls._json_field(body2, "code", "StatusCode") in (0, "0"):
+                    log.info("Feishu push delivered using server time; "
+                             "enable NTP to avoid future mismatches")
+                    return True
+                # We signed with a trustworthy server timestamp and still failed,
+                # so the clock is no longer the cause: report the real reason
+                # (bad secret / webhook, or transport) instead of claiming no
+                # server time was available.
+                # 已用可信服务器时间签名仍失败，时钟不再是原因：报出真实原因
+                # （密钥/Webhook 不符或传输失败），不要误报成"没有服务器时间"。
+                if ok2:
+                    log.error("Feishu rejected push even with server time "
+                              "(local clock broken): check the signing secret "
+                              "and webhook. Response: %s", body2[:200])
+                else:
+                    log.error("Feishu push failed with server time "
+                              "(local clock broken), transport error: %s", body2[:200])
                 return False
 
             ok, body = sign_and_send(local_ts)

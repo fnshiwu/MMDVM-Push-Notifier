@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 import notifier
 from notifier import PushService, html_to_lark_md, _safe_url
@@ -232,6 +233,35 @@ class TestClockSkewRecovery(unittest.TestCase):
     def test_bad_date_header_returns_none(self):
         PushService._last_server_date = "not-a-date"
         self.assertIsNone(PushService._server_timestamp())
+
+    def test_broken_clock_without_server_time_logs_accurately(self):
+        """No server time at all -> say so, and never send a doomed signature."""
+        with self.assertLogs(level="ERROR") as cm:
+            with patch.object(PushService, "_local_timestamp", return_value=None):
+                PushService._last_server_date = None
+                PushService._probe_server_timestamp = classmethod(lambda cls: None)
+                self.assertFalse(PushService._push_feishu(self.cfg, "t", "b", False))
+        self.assertIn("no server time available", "\n".join(cm.output))
+
+    def test_broken_clock_resign_rejection_blames_secret_not_clock(self):
+        """Server time used but still 19021 -> report secret, include response body.
+
+        Must NOT claim 'no server time available' when a server timestamp was
+        actually obtained and used.
+        """
+        self.responses = [
+            (True, '{"code":19021,"msg":"sign match fail"}'),
+        ]
+        PushService._last_server_date = "Tue, 24 Nov 2026 07:09:30 GMT"
+        PushService._http_post = classmethod(lambda cls, *a, **k: self._fake_post(*a, **k))
+        with self.assertLogs(level="ERROR") as cm:
+            with patch.object(PushService, "_local_timestamp", return_value=None):
+                self.assertFalse(PushService._push_feishu(self.cfg, "t", "b", False))
+        joined = "\n".join(cm.output)
+        self.assertEqual(len(self.payloads), 1)
+        self.assertNotIn("no server time available", joined)
+        self.assertIn("check the signing secret", joined)
+        self.assertIn("19021", joined)  # real body surfaced, not discarded
 
 
 class TestLocalTimestampGuard(unittest.TestCase):

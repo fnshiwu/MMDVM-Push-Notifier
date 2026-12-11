@@ -102,6 +102,44 @@ class TestCPUPercent(unittest.TestCase):
                 self.assertTrue(float(val) > 0.0)
                 fake_run.assert_not_called()
 
+    def test_fully_idle_0_percent_is_not_treated_as_read_failure(self):
+        """A real 0.0% reading must be cached, not fall through to spawning `top`.
+
+        An idle Pi is the common case; the old `not in ("0.0", "0")` check sent
+        every idle sample to `top -bn1`, defeating the no-subprocess optimization.
+        """
+        seq = [
+            "cpu  100 0 100 800 20 0 0 0 0 0 0\n",
+            "cpu  100 0 100 810 20 0 0 0 0 0 0\n",  # all delta is idle -> 0.0%
+            "cpu  100 0 100 810 20 0 0 0 0 0 0\n",
+        ]
+        it = iter(seq)
+
+        def fake_readline():
+            try:
+                return next(it)
+            except StopIteration:
+                return seq[-1]
+
+        m = mock_open()
+        m.return_value.readline.side_effect = fake_readline
+        with patch.object(builtins, "open", m):
+            with patch("subprocess.run") as fake_run:
+                mon = mp.MMDVMMonitor()
+                val = mon.hw._cpu_percent_top()
+                self.assertEqual(float(val), 0.0)
+                fake_run.assert_not_called()
+
+    def test_unreadable_proc_stat_falls_back_to_top(self):
+        """Only a genuine read failure (None) should trigger the `top` fallback."""
+        with patch.object(builtins, "open", side_effect=OSError("no proc")):
+            with patch("subprocess.run") as fake_run:
+                fake_run.return_value.stdout = "Cpu(s): 98.0%id, 2.0%us\n"
+                mon = mp.MMDVMMonitor()
+                val = mon.hw._cpu_percent_top()
+                self.assertEqual(float(val), 2.0)
+                fake_run.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

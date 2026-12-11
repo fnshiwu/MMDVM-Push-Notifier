@@ -8,7 +8,7 @@ import time
 import subprocess
 import logging
 import re
-from typing import Tuple, Dict
+from typing import Tuple, Dict, Optional
 
 # Constants for performance tuning | 性能调优常量
 CPU_CACHE_TIMEOUT = 3.0  # CPU cache timeout in seconds | CPU 缓存超时（秒）
@@ -55,9 +55,12 @@ class Hardware:
             return self._cached_cpu
 
         # Primary: /proc/stat (no subprocess) | 首选：/proc/stat
+        # None means "unreadable"; "0.0" is a legitimate fully-idle reading and
+        # must NOT fall through to spawning `top` (idle is the common case here).
+        # None 表示读不到；"0.0" 是合法的完全空闲读数，不能因此去 spawn top。
         try:
             result_str = self._cpu_from_proc_stat()
-            if result_str not in ("0.0", "0"):
+            if result_str is not None:
                 self._last_cpu_read = now
                 self._cached_cpu = result_str
                 return result_str
@@ -125,17 +128,22 @@ class Hardware:
         total = idle_all + nonidle
         return total, idle_all
 
-    def _cpu_from_proc_stat(self) -> str:
-        """Get CPU from /proc/stat | 从 /proc/stat 获取 CPU"""
+    def _cpu_from_proc_stat(self) -> Optional[str]:
+        """Get CPU from /proc/stat; None when unreadable | 从 /proc/stat 获取 CPU，读不到返回 None
+
+        A legitimate fully-idle sample returns "0.0" (not None), so callers can
+        distinguish "0% busy" from "could not read".
+        完全空闲的合法采样返回 "0.0"（而非 None），调用方借此区分 0% 与读不到。
+        """
         # Reset cache if needed | 如需要则重置缓存
         self._reset_cpu_cache_if_needed()
-        
+
         try:
             with open("/proc/stat", "r") as f:
                 parts = f.readline().split()
             total, idle_all = self._parse_proc_stat_line(parts)
             if total == 0:
-                return "0.0"
+                return None
 
             prev_total = self._cpu_prev_total
             prev_idle = self._cpu_prev_idle
@@ -147,7 +155,7 @@ class Hardware:
                     parts2 = f2.readline().split()
                 total2, idle_all2 = self._parse_proc_stat_line(parts2)
                 if total2 == 0:
-                    return "0.0"
+                    return None
 
                 totald_i = total2 - total
                 idled_i = idle_all2 - idle_all
@@ -167,7 +175,7 @@ class Hardware:
             return f"{pct:.1f}"
         except Exception as e:
             logging.getLogger(__name__).debug(f"/proc/stat read failed: {e}")
-            return "0.0"
+            return None
 
     def _mem_percent_proc(self) -> str:
         """Get memory usage from /proc/meminfo | 从 /proc/meminfo 获取内存占用率"""
