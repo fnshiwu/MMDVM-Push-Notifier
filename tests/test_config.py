@@ -27,6 +27,16 @@ class TestConfig(unittest.TestCase):
             ConfigManager._validate_config({"fs_webhook": "https://open.feishu.cn/x"})["fs_webhook"],
             "https://open.feishu.cn/x")
 
+    def test_fs_secret_is_cleaned(self):
+        """A copied secret with padding/quotes must not corrupt the signature."""
+        self.assertEqual(
+            ConfigManager._validate_config({"fs_secret": "  my-secret  "})["fs_secret"],
+            "my-secret")
+        self.assertEqual(
+            ConfigManager._validate_config({"fs_secret": '"my-secret"'})["fs_secret"],
+            "my-secret")
+        self.assertEqual(ConfigManager._validate_config({})["fs_secret"], "")
+
     def test_language_whitelist(self):
         self.assertEqual(ConfigManager._validate_config({"ui_lang": "EN"})["ui_lang"], "en")
         self.assertEqual(ConfigManager._validate_config({"ui_lang": "xx"})["ui_lang"], "cn")

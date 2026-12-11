@@ -43,6 +43,10 @@ except ImportError:
 
 REQUEST_TIMEOUT = 10  # Seconds per HTTP request | 单次请求超时
 USER_AGENT = "MMDVM-Push-Notifier"
+# Trusted HTTP endpoints whose Date header gives real time on a clock-skewed Pi.
+# 时钟错乱时可从这些端点的 Date 头取到真实时间。
+TIME_SOURCES = ("https://open.feishu.cn", "https://www.baidu.com")
+CLOCK_SKEW_LIMIT = 3600  # Beyond one hour Feishu returns 19021 | 超过 1 小时飞书返回 19021
 
 
 def _safe_url(url: str) -> str:
@@ -286,10 +290,66 @@ class PushService:
         return default
 
     @staticmethod
-    def _clock_skew_message() -> str:
-        """Actionable hint shown when Feishu rejects our timestamp | 时钟偏差提示"""
-        return ("系统时钟与网络时间相差超过 1 小时（本机无 RTC，冷启动未校时），"
-                "飞书签名被拒；请启用 NTP 校时。已尝试用服务器时间重签。")
+    def _clock_skew_message(synced: Optional[bool] = None) -> str:
+        """Actionable hint for Feishu 19021, split by actual clock state.
+
+        19021 covers two distinct failures: a bad signature secret and a
+        timestamp outside the ±1h window. The hint must reflect which one we
+        actually observed, otherwise it sends users to enable NTP when their
+        clock is fine and the real problem is a changed signing secret.
+        19021 有两种成因：签名密钥错误、时间戳超窗口。提示必须按实测情况区分，
+        否则时钟正常时还误导用户去开 NTP，掩盖了真正改动的签名密钥。
+        """
+        if synced is True:
+            return ("飞书签名校验失败（sign match fail）：本机时钟正常，"
+                    "请核对飞书机器人的签名密钥与 Webhook 地址是否与配置一致"
+                    "（重建机器人后两者都会变，需重新复制填入）。")
+        if synced is False:
+            return ("系统时钟与网络时间相差超过 1 小时（本机无 RTC，冷启动未校时），"
+                    "飞书签名被拒；请启用 NTP 校时。已尝试用服务器时间重签。")
+        # Unknown: give both possibilities, do not assert either.
+        return ("飞书签名被拒（19021）：可能原因有两个 —— ①签名密钥/Webhook 不匹配"
+                "（重建机器人后会变，请核对配置）；②系统时钟偏差超过 1 小时（请启用 NTP）。")
+
+    @classmethod
+    def _probe_server_timestamp(cls) -> Optional[str]:
+        """Fetch epoch seconds from a trusted endpoint's HTTP Date header.
+
+        Unlike ``_server_timestamp()`` this reaches out proactively, so the
+        clock state can be judged even when the failing webhook itself returned
+        no Date header. Bounded: two sources, short timeout, verified TLS.
+        主动取可信端点的 Date 头，即使失败的 webhook 没带 Date 也能判断时钟状态。
+        """
+        for url in TIME_SOURCES:
+            try:
+                req = urllib.request.Request(url, method="HEAD")
+                req.add_header("User-Agent", USER_AGENT)
+                with urllib.request.urlopen(req, timeout=5, context=_verified_context()) as resp:
+                    header = resp.headers.get("Date") if hasattr(resp, "headers") else None
+                if not header:
+                    continue
+                parsed = parsedate_to_datetime(header)
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=timezone.utc)
+                return str(int(parsed.timestamp()))
+            except Exception:
+                continue
+        return None
+
+    @staticmethod
+    def _clock_state(local_ts: Optional[str], server_ts: Optional[str]) -> Optional[bool]:
+        """True if clock is in sync, False if skewed, None if indeterminate.
+
+        ``True``/``False`` must be actual booleans so callers can distinguish a
+        measured result from "could not measure" (which must not trigger a
+        confident hint). 返回真正的布尔值，无法测量时返回 None。
+        """
+        if not local_ts or not server_ts:
+            return None
+        try:
+            return abs(int(server_ts) - int(local_ts)) <= CLOCK_SKEW_LIMIT
+        except (TypeError, ValueError):
+            return None
 
     @classmethod
     def _server_timestamp(cls) -> Optional[str]:
@@ -347,21 +407,26 @@ class PushService:
             # 19021 = 签名不符或时间戳偏差超 1 小时。冷启动无 RTC 时多为本机时钟问题，
             # 用服务器 Date 头重签一次，不要直接归咎于密钥填错。
             if str(code) == "19021" or "timestamp is not within one hour" in body:
-                log.error("Feishu rejected push: code 19021. %s", cls._clock_skew_message())
-                server_ts = cls._server_timestamp()
                 local_ts = str(int(time.time()))
+                # Prefer the Date header we already saw; probe a trusted source
+                # when the failing webhook did not return one.
+                # 优先用已捕获的 Date 头；失败 webhook 没带时主动探测可信源。
+                server_ts = cls._server_timestamp() or cls._probe_server_timestamp()
+                synced = cls._clock_state(local_ts, server_ts)
+                log.error("Feishu rejected push: code 19021. %s",
+                          cls._clock_skew_message(synced))
                 if secret and server_ts and server_ts != local_ts:
                     log.info("Retrying Feishu push with server timestamp %s (local %s)",
                              server_ts, local_ts)
                     ok2, body2 = sign_and_send(server_ts)
                     if ok2 and cls._json_field(body2, "code", "StatusCode") in (0, "0"):
-                        log.info("Feishu push delivered using server time; enable NTP to "
-                                 "avoid startup delay and future mismatches")
+                        log.info("Feishu push delivered using server time; "
+                                 "enable NTP to avoid future mismatches")
                         return True
-                    log.error("Feishu rejected push after clock correction: %s", body2[:200])
-                else:
-                    log.warning("No usable server Date header or no signing secret; "
-                                "cannot correct the timestamp automatically")
+                    # The retry used the correct server time and still failed:
+                    # that is a signature/secret problem, not a clock problem.
+                    log.error("Feishu rejected push even with server time — "
+                              "check the signing secret: %s", body2[:200])
                 return False
 
             log.error("Feishu rejected push: %s", body[:200])

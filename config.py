@@ -151,6 +151,11 @@ class ConfigManager:
 
             # Validate URLs and tokens
             conf["fs_webhook"] = cls._validate_url(conf.get("fs_webhook", ""))
+            # Feishu signing secret: strip whitespace / stray quotes so a secret
+            # copied with padding still signs correctly. Same hygiene as tokens,
+            # but no minimum length (the secret is opaque and varies in format).
+            # 飞书签名密钥：去掉首尾空白/引号，避免复制时带入的空格导致签名失败。
+            conf["fs_secret"] = str(conf.get("fs_secret", "") or "").strip().strip("\"'").strip()
             conf["wx_token"] = cls._validate_token(conf.get("wx_token", ""), min_length=10)
             conf["tg_token"] = cls._validate_token(conf.get("tg_token", ""), min_length=20)
             conf["tg_chat_id"] = str(conf.get("tg_chat_id", "") or "").strip()

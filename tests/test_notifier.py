@@ -145,12 +145,16 @@ class TestClockSkewRecovery(unittest.TestCase):
         }
         self._orig_http = PushService._http_post
         self._orig_date = PushService._last_server_date
+        self._orig_probe = PushService._probe_server_timestamp
+        # No real network calls in unit tests; individual tests opt in.
+        PushService._probe_server_timestamp = classmethod(lambda cls: None)
         self.responses = []
         self.payloads = []
 
     def tearDown(self):
         PushService._http_post = self._orig_http
         PushService._last_server_date = self._orig_date
+        PushService._probe_server_timestamp = self._orig_probe
 
     def _fake_post(self, url, data=None, **kwargs):
         self.payloads.append(data.decode() if isinstance(data, bytes) else data)
@@ -184,6 +188,42 @@ class TestClockSkewRecovery(unittest.TestCase):
     def test_helpful_message_mentions_ntp(self):
         self.assertIn("NTP", PushService._clock_skew_message())
         self.assertIn("系统时钟", PushService._clock_skew_message())
+
+    def test_synced_hint_blames_secret_not_clock(self):
+        """Clock synced + 19021 = bad signing key; hint must not send user to NTP."""
+        msg = PushService._clock_skew_message(True)
+        self.assertIn("密钥", msg)
+        self.assertNotIn("NTP", msg)
+        self.assertNotIn("系统时钟", msg)
+
+    def test_skewed_hint_blames_clock(self):
+        msg = PushService._clock_skew_message(False)
+        self.assertIn("NTP", msg)
+        self.assertIn("系统时钟", msg)
+
+    def test_unknown_hint_mentions_both_causes(self):
+        msg = PushService._clock_skew_message(None)
+        self.assertIn("密钥", msg)
+        self.assertIn("NTP", msg)
+
+    def test_clock_state_classification(self):
+        self.assertIs(PushService._clock_state("1000", "1002"), True)
+        self.assertIs(PushService._clock_state("1000", str(1000 + 7200)), False)
+        self.assertIs(PushService._clock_state("1000", None), None)
+        self.assertIs(PushService._clock_state("1000", "bad"), None)
+        self.assertIs(PushService._clock_state(None, "1000"), None)
+
+    def test_19021_synced_clock_still_retries_with_different_timestamp(self):
+        """Even when synced, a differing server ts is still worth one retry."""
+        import json
+        self.responses = [
+            (True, '{"code":19021,"msg":"sign match fail"}'),
+            (True, '{"code":0,"msg":"ok"}'),
+        ]
+        PushService._last_server_date = "Tue, 24 Nov 2026 07:09:30 GMT"
+        PushService._http_post = classmethod(lambda cls, *a, **k: self._fake_post(*a, **k))
+        self.assertTrue(PushService._push_feishu(self.cfg, "t", "b", False))
+        self.assertEqual(len(self.payloads), 2)
 
     def test_server_timestamp_parses_header(self):
         PushService._last_server_date = "Tue, 24 Nov 2026 07:09:30 GMT"

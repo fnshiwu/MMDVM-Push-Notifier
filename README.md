@@ -18,6 +18,12 @@
 
 面向 Pi-Star 的长期稳定运行场景设计，已在 **Pi-Star 4.3.7（Debian 12 Bookworm）** 实机验证，并向下兼容 **Pi-Star 4.2.x（Bullseye）**。
 
+> **v3.6.5 更新重点（19021 提示修正版）**
+> * 修正飞书 `19021` 的错误提示：按实测时钟状态区分「签名密钥不匹配（sign match fail）」与「时钟偏差超 1 小时」——时钟正常时明确提示核对飞书机器人的签名密钥与 Webhook 地址（重建机器人后两者都会变），不再误导去开 NTP
+> * 服务器时间获取增加主动探测（飞书响应无 `Date` 头时向可信端点取），时钟偏差判断更可靠
+> * 配置加载时清洗 `fs_secret` 的首尾空白/引号，避免复制粘贴带入字符导致签名失败
+> * 测试从 97 项增加到 103 项
+>
 > **v3.6.4 更新重点（冷启动校时 / 飞书 19021 修复版）**
 > * 修复 Pi-Star 冷启动无 RTC 导致时钟未校时、飞书签名被拒（`19021: timestamp is not within one hour`）的问题
 > * 启动通知前等待 NTP 校时（默认最多 60 秒，可用 `clock_sync_wait` 配置，0 表示关闭），无论如何都不会阻塞日志监听
@@ -263,6 +269,12 @@ sudo bash uninstall.sh
 
 Designed for long-term, unattended operation on Pi-Star systems. Validated on **Pi-Star 4.3.7 (Debian 12 Bookworm)** and still compatible with **Pi-Star 4.2.x (Bullseye)**.
 
+> **v3.6.5 — accurate 19021 diagnostics for Feishu**
+> * Feishu `19021` now reports the *actually observed* cause: if the clock is in sync it points to a signing-secret / webhook mismatch (`sign match fail`) and tells you to re-copy the bot's secret and URL (both change when the bot is recreated) — no more false "enable NTP" advice.
+> * Server time is now also probed proactively from trusted endpoints when the failing webhook carries no `Date` header, making the clock assessment reliable.
+> * `fs_secret` is stripped of stray whitespace/quotes on load, so a pasted secret with padding still signs correctly.
+> * Tests increased from 97 to 103.
+>
 > **v3.6.4 — cold-boot clock sync / Feishu 19021 fix**
 > * Fixes Feishu signature rejection (`19021: timestamp is not within one hour`) caused by an unsynced clock on cold boot without an RTC.
 > * Waits for NTP time sync before the boot notice (up to 60 s by default, configurable via `clock_sync_wait`; `0` disables it). Log tailing is never blocked.
