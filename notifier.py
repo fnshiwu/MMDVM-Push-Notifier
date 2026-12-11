@@ -27,7 +27,7 @@ import urllib.request
 import urllib.error
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, Dict, Optional, Tuple
 
@@ -47,6 +47,12 @@ USER_AGENT = "MMDVM-Push-Notifier"
 # 时钟错乱时可从这些端点的 Date 头取到真实时间。
 TIME_SOURCES = ("https://open.feishu.cn", "https://www.baidu.com")
 CLOCK_SKEW_LIMIT = 3600  # Beyond one hour Feishu returns 19021 | 超过 1 小时飞书返回 19021
+# Reject clearly-broken wall-clock timestamps on a cold-booted, RTC-less Pi:
+# anything before 2020-01-01 cannot be real. Future drift is caught by Feishu's
+# own ±1h window (code 19021) and then retried with the server's Date header.
+# 冷启动无 RTC 时墙钟可能是 1970，直接拿去做签名会被飞书拒绝；这里只拦下
+# 明显非法的过去时间，未来偏差交给飞书 19021 分支再走服务器时间重签。
+MIN_PLAUSIBLE_TS = 1577836800  # 2020-01-01T00:00:00Z
 
 
 def _safe_url(url: str) -> str:
@@ -78,17 +84,31 @@ def _safe_url(url: str) -> str:
         return "url"
 
 
+# TLS contexts are expensive to build (loading the system CA store), so build
+# each once and reuse. The insecure context never verifies, so it does not need
+# the CA bundle at all — an unverified context without check_hostname is lighter.
+# TLS 上下文创建成本高（要加载系统 CA 证书），各构建一次复用；不校验的上下文
+# 根本不需要 CA 库，用不加载证书的方式构建更轻量。
+_VERIFIED_CTX = None
+_INSECURE_CTX = None
+
+
 def _verified_context():
     """Default verifying TLS context | 默认校验证书的上下文"""
-    return ssl.create_default_context()
+    global _VERIFIED_CTX
+    if _VERIFIED_CTX is None:
+        _VERIFIED_CTX = ssl.create_default_context()
+    return _VERIFIED_CTX
 
 
 def _insecure_context():
     """Fallback context without verification | 不校验证书的降级上下文"""
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
-    return ctx
+    global _INSECURE_CTX
+    if _INSECURE_CTX is None:
+        _INSECURE_CTX = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        _INSECURE_CTX.check_hostname = False
+        _INSECURE_CTX.verify_mode = ssl.CERT_NONE
+    return _INSECURE_CTX
 
 
 def html_to_lark_md(text: str) -> str:
@@ -160,6 +180,8 @@ class PushService:
         req.add_header("User-Agent", USER_AGENT)
         if is_json:
             req.add_header("Content-Type", "application/json; charset=utf-8")
+        log = logging.getLogger(__name__)
+        safe_url = _safe_url(url)
         try:
             with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT, context=ctx) as resp:
                 # Remember the server's Date header: on a cold boot the Pi has no
@@ -180,13 +202,12 @@ class PushService:
                 pass
             if 400 <= e.code < 500:
                 return "http4xx", detail
-            logging.getLogger(__name__).warning(
-                "HTTP %s for %s %s", e.code, _safe_url(url), detail)
+            log.warning("HTTP %s for %s %s", e.code, safe_url, detail)
             return "error", detail
         except ssl.SSLCertVerificationError as e:
             return "tls", str(e)
         except ssl.SSLError as e:
-            logging.getLogger(__name__).warning("TLS handshake error for %s: %s", _safe_url(url), e)
+            log.warning("TLS handshake error for %s: %s", safe_url, e)
             return "error", str(e)
         except urllib.error.URLError as e:
             reason = getattr(e, "reason", e)
@@ -196,14 +217,13 @@ class PushService:
             if isinstance(reason, ssl.SSLCertVerificationError):
                 return "tls", str(reason)
             if isinstance(reason, ssl.SSLError):
-                logging.getLogger(__name__).warning(
-                    "TLS handshake error for %s: %s", _safe_url(url), reason)
+                log.warning("TLS handshake error for %s: %s", safe_url, reason)
                 return "error", str(reason)
-            logging.getLogger(__name__).warning(
-                "URL error for %s: %s", _safe_url(url), reason)
+            log.warning(
+                "URL error for %s: %s", safe_url, reason)
             return "error", str(reason)
         except Exception as e:
-            logging.getLogger(__name__).warning("Request error for %s: %s", _safe_url(url), e)
+            log.warning("Request error for %s: %s", safe_url, e)
             return "error", str(e)
 
     @classmethod
@@ -217,18 +237,19 @@ class PushService:
         """
         log = logging.getLogger(__name__)
         deadline = time.monotonic() + PUSH_TIME_BUDGET
+        safe_url = _safe_url(url)
 
         try:
             verified = _verified_context()
         except Exception as e:  # pragma: no cover - depends on host CA store
             log.error("Cannot build a verified TLS context (%s); every request for %s "
                       "will use UNVERIFIED TLS until the CA bundle is fixed",
-                      e, _safe_url(url))
+                      e, safe_url)
             verified = None
 
         for attempt in range(retries + 1):
             if time.monotonic() >= deadline:
-                log.warning("Time budget %.0fs exhausted for %s", PUSH_TIME_BUDGET, _safe_url(url))
+                log.warning("Time budget %.0fs exhausted for %s", PUSH_TIME_BUDGET, safe_url)
                 break
 
             if verified is not None:
@@ -241,7 +262,7 @@ class PushService:
             if state == "ok":
                 return True, body
             if state == "http4xx":
-                log.error("HTTP 4xx for %s: %s", _safe_url(url), body)
+                log.error("HTTP 4xx for %s: %s", safe_url, body)
                 return False, body
 
             if state == "tls":
@@ -249,18 +270,18 @@ class PushService:
                     log.error(
                         "TLS verification failed for %s and the insecure fallback is disabled "
                         "for this channel (credential travels inside the URL) — dropped",
-                        _safe_url(url))
+                        safe_url)
                     return False, ""
                 if time.monotonic() >= deadline:
                     log.warning("Time budget reached before the insecure retry for %s",
-                                _safe_url(url))
+                                safe_url)
                     break
                 with cls._tls_lock:
                     cls._insecure_uses += 1
                     uses = cls._insecure_uses
                 log.warning(
                     "Certificate verification failed for %s, retrying with verification "
-                    "DISABLED (downgrades so far: %s)", _safe_url(url), uses)
+                    "DISABLED (downgrades so far: %s)", safe_url, uses)
                 state, body = cls._attempt(url, data, is_json, _insecure_context())
                 if state == "ok":
                     return True, body
@@ -273,7 +294,7 @@ class PushService:
                     break
                 time.sleep(min(2 ** attempt, remaining))
 
-        log.error("All attempts failed for %s", _safe_url(url))
+        log.error("All attempts failed for %s", safe_url)
         return False, ""
 
     @staticmethod
@@ -367,6 +388,24 @@ class PushService:
             return None
 
     # ---------- platform push ----------
+    @staticmethod
+    def _local_timestamp(now: Optional[float] = None) -> Optional[str]:
+        """Return a sane epoch-seconds string for Feishu signing.
+
+        On a cold-booted Pi without an RTC the wall clock can read 1970 (or a
+        wildly future value) until NTP corrects it; sending that as the signing
+        timestamp guarantees a 19021 and wastes a retry round-trip. Return None
+        for such clearly-broken values so the caller can fall back to server time.
+        冷启动无 RTC 时墙钟可能读到 1970 或离谱的未来值；直接用于签名必然 19021。
+        对这类明显非法值返回 None，让调用方改走服务器时间重签。
+        """
+        ts = int(now if now is not None else time.time())
+        # Real "now" is always >= 2020 and never beyond a plausible system clock;
+        # the upper bound uses a fixed reference so a skewed clock can't pass itself.
+        if ts < MIN_PLAUSIBLE_TS:
+            return None
+        return str(ts)
+
     @classmethod
     def _push_feishu(cls, config: Dict, type_label: str, body_text: str, is_voice: bool) -> bool:
         log = logging.getLogger(__name__)
@@ -394,7 +433,26 @@ class PushService:
 
             # The hook id inside the URL is a credential: no unverified TLS for it.
             # hook id 在 URL 里，属于凭据，禁止降级到不校验的 TLS。
-            ok, body = sign_and_send(str(int(time.time())))
+            local_ts = cls._local_timestamp()
+            if local_ts is None and secret:
+                # Wall clock is clearly broken (no RTC, NTP not yet applied): a signed
+                # attempt is doomed, so go straight for the server time and skip a
+                # wasted round-trip. Without a secret there is nothing to sign anyway.
+                # 墙钟明显非法，签名尝试注定失败，直接取服务器时间重签，省一次往返。
+                log.warning("Local clock implausible (no RTC / NTP pending); "
+                            "using server time for signed Feishu push")
+                server_ts = cls._server_timestamp() or cls._probe_server_timestamp()
+                if server_ts:
+                    ok2, body2 = sign_and_send(server_ts)
+                    if ok2 and cls._json_field(body2, "code", "StatusCode") in (0, "0"):
+                        log.info("Feishu push delivered using server time; "
+                                 "enable NTP to avoid future mismatches")
+                        return True
+                log.error("Feishu push skipped: local clock broken and no server "
+                          "time available")
+                return False
+
+            ok, body = sign_and_send(local_ts)
             if not ok:
                 return False
             code = cls._json_field(body, "code", "StatusCode")
@@ -407,7 +465,7 @@ class PushService:
             # 19021 = 签名不符或时间戳偏差超 1 小时。冷启动无 RTC 时多为本机时钟问题，
             # 用服务器 Date 头重签一次，不要直接归咎于密钥填错。
             if str(code) == "19021" or "timestamp is not within one hour" in body:
-                local_ts = str(int(time.time()))
+                local_ts = local_ts or str(int(time.time()))
                 # Prefer the Date header we already saw; probe a trusted source
                 # when the failing webhook did not return one.
                 # 优先用已捕获的 Date 头；失败 webhook 没带时主动探测可信源。

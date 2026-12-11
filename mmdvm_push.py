@@ -36,7 +36,7 @@ from config import ConfigManager
 # =========================
 # Global Constants | 全局常量
 # =========================
-VERSION = "v3.6.5"
+VERSION = "v3.6.6"
 CONFIG_FILE = os.environ.get("MMDVM_PUSH_CONFIG", "/etc/mmdvm_push.json")
 LOCAL_ID_FILE = "/usr/local/etc/nextionUsers.csv"
 

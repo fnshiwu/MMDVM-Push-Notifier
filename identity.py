@@ -1,4 +1,5 @@
 import os
+import re
 import mmap
 import logging
 from functools import lru_cache
@@ -103,17 +104,18 @@ geo_map_en = {
     "Australia": "🇦🇺 Australia", "New Zealand": "🇳🇿 New Zealand", "Fiji": "🇫🇯 Fiji"
 }
 
+# Chinese character ranges: CJK Unified, Extension A, Compatibility | 中文区间
+_CJK_RE = re.compile(r'[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]')
+
+
+def _contains_chinese(text: str) -> bool:
+    """Check if text contains Chinese characters | 检查文本是否包含中文字符"""
+    return _CJK_RE.search(text) is not None
+
+
 def resolve_loc(city: str, state: str, country: str) -> Tuple[str, str]:
     """Resolve location to bilingual format | 解析地理位置为双语格式"""
-    # More robust Chinese character detection | 更健壮的中文字符检测
-    def contains_chinese(text: str) -> bool:
-        """Check if text contains Chinese characters | 检查文本是否包含中文字符"""
-        for char in text:
-            if '\u4e00' <= char <= '\u9fff' or '\u3400' <= char <= '\u4dbf' or '\uf900' <= char <= '\ufaff':
-                return True
-        return False
-
-    if contains_chinese(country):
+    if _contains_chinese(country):
         # Country name is in Chinese, reverse lookup | 国家名为中文，反向查找
         for k, v in geo_map_cn.items():
             if country == v:

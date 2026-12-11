@@ -39,7 +39,13 @@ class Hardware:
             logging.getLogger(__name__).info("CPU cache reset after 24 hours")
 
     def _cpu_percent_top(self) -> str:
-        """Get system CPU usage using top command | 使用 top 命令获取系统 CPU 占用率"""
+        """Get system CPU usage | 获取系统 CPU 占用率
+
+        Reads /proc/stat first: it is lighter and faster than spawning ``top``
+        (whose batch mode still waits a full sampling interval). ``top`` is kept
+        only as a fallback for non-Linux or a missing /proc.
+        优先读 /proc/stat（更轻、无子进程）；top 仅作非 Linux 或缺 /proc 时的兜底。
+        """
         # Reset cache if needed | 如需要则重置缓存
         self._reset_cpu_cache_if_needed()
 
@@ -48,6 +54,17 @@ class Hardware:
         if now - self._last_cpu_read < CPU_CACHE_TIMEOUT:
             return self._cached_cpu
 
+        # Primary: /proc/stat (no subprocess) | 首选：/proc/stat
+        try:
+            result_str = self._cpu_from_proc_stat()
+            if result_str not in ("0.0", "0"):
+                self._last_cpu_read = now
+                self._cached_cpu = result_str
+                return result_str
+        except Exception as e:
+            logging.getLogger(__name__).debug(f"/proc/stat read failed: {e}")
+
+        # Fallback: top | 兜底：top
         try:
             result = subprocess.run(
                 ["top", "-bn1"],
@@ -87,14 +104,8 @@ class Hardware:
             logging.getLogger(__name__).debug("top command timeout")
         except Exception as e:
             logging.getLogger(__name__).debug(f"top command failed: {e}")
-            # Fallthrough to /proc/stat fallback | 降级到 /proc/stat
 
-        # Fallback to /proc/stat | 降级到 /proc/stat
-        try:
-            return self._cpu_from_proc_stat()
-        except Exception as e:
-            logging.getLogger(__name__).debug(f"/proc/stat read failed: {e}")
-            return self._cached_cpu if self._cached_cpu else "0"
+        return self._cached_cpu if self._cached_cpu else "0"
 
     def _parse_proc_stat_line(self, parts: list) -> Tuple[int, int]:
         """Parse /proc/stat line and return (total, idle) | 解析 /proc/stat 行返回 (总计, 空闲)"""
@@ -239,7 +250,7 @@ class Hardware:
         except subprocess.TimeoutExpired:
             logging.getLogger(__name__).debug("hostname command timeout")
             ip = "Unknown"
-        except (IndexError, Exception):
+        except Exception:
             ip = "Unknown"
             
         cpu = self._cpu_percent_top()

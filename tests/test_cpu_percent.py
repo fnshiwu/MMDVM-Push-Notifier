@@ -79,6 +79,29 @@ class TestCPUPercent(unittest.TestCase):
                 val = mon.hw._cpu_percent_process(interval=0.01)
                 self.assertTrue(0.0 <= float(val) <= 400.0)
 
+    def test_cpu_percent_top_prefers_proc_stat_without_subprocess(self):
+        """`top` must not be spawned when /proc/stat yields a valid reading."""
+        seq = [
+            "cpu  100 0 100 800 20 0 0 0 0 0 0\n",
+            "cpu  120 0 110 840 25 0 0 0 0 0 0\n",
+        ]
+        it = iter(seq)
+
+        def fake_readline():
+            try:
+                return next(it)
+            except StopIteration:
+                return seq[-1]
+
+        m = mock_open()
+        m.return_value.readline.side_effect = fake_readline
+        with patch.object(builtins, "open", m):
+            with patch("subprocess.run") as fake_run:
+                mon = mp.MMDVMMonitor()
+                val = mon.hw._cpu_percent_top()
+                self.assertTrue(float(val) > 0.0)
+                fake_run.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

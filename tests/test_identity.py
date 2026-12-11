@@ -2,7 +2,7 @@ import os
 import tempfile
 import unittest
 
-from identity import Identity
+from identity import Identity, resolve_loc, _contains_chinese
 
 # Column layout used by nextionUsers.csv:
 # 0 spare, 1 callsign, 2 first name, 3 last name, 4 city, 5 state, 6 country
@@ -48,6 +48,36 @@ class TestIdentityLookup(unittest.TestCase):
         first["name"] = "MUTATED"
         second = self.id.get_info("BA4SMQ")
         self.assertNotEqual(second["name"], "MUTATED")
+
+
+class TestResolveLoc(unittest.TestCase):
+    """Chinese detection and bilingual location resolution | 中文检测与双语地理解析"""
+
+    def test_chinese_detection(self):
+        self.assertTrue(_contains_chinese("中国"))
+        self.assertTrue(_contains_chinese("🇨🇳 中国"))
+        self.assertFalse(_contains_chinese("China"))
+        self.assertFalse(_contains_chinese(""))
+
+    def test_english_country_forward_lookup(self):
+        loc_en, loc_cn = resolve_loc("Shanghai", "SH", "China")
+        self.assertIn("China", loc_en)
+        self.assertIn("中国", loc_cn)
+
+    def test_chinese_country_reverse_lookup(self):
+        loc_en, loc_cn = resolve_loc("上海", "SH", "🇨🇳 中国")
+        self.assertIn("China", loc_en)
+        self.assertIn("中国", loc_cn)
+
+    def test_unknown_country_passthrough(self):
+        loc_en, loc_cn = resolve_loc("X", "Y", "Atlantis")
+        self.assertIn("Atlantis", loc_en)
+        self.assertIn("Atlantis", loc_cn)
+
+    def test_empty_city_state_uses_country_only(self):
+        loc_en, loc_cn = resolve_loc("", "", "Japan")
+        self.assertEqual(loc_en, "🇯🇵 Japan")
+        self.assertEqual(loc_cn, "🇯🇵 日本")
 
 
 if __name__ == '__main__':

@@ -18,6 +18,14 @@
 
 面向 Pi-Star 的长期稳定运行场景设计，已在 **Pi-Star 4.3.7（Debian 12 Bookworm）** 实机验证，并向下兼容 **Pi-Star 4.2.x（Bullseye）**。
 
+> **v3.6.6 更新重点（性能优化版）**
+> * 飞书签名时间戳加边界保护：冷启动无 RTC、墙钟明显非法（早于 2020 年）时跳过注定失败的签名请求，直接用服务器时间重签，少一次无效往返
+> * TLS 上下文（校验/不校验）改为一次构建、全局复用，免去重试时反复加载系统 CA 证书库；不校验的上下文不再加载 CA，更轻量
+> * CPU 占用采集改为 `/proc/stat` 优先（纯读文件、无子进程），`top` 降为兜底——每次刷新 Web 面板不再 spawn 一个 `top` 子进程
+> * `_safe_url()` 在一处调用内只计算一次，消除重试/异常分支里的重复 URL 解析
+> * 中文字符检测提为模块级预编译正则，消除每次地理解析时重复定义函数与逐字符遍历
+> * 测试从 103 项增加到 112 项
+>
 > **v3.6.5 更新重点（19021 提示修正版）**
 > * 修正飞书 `19021` 的错误提示：按实测时钟状态区分「签名密钥不匹配（sign match fail）」与「时钟偏差超 1 小时」——时钟正常时明确提示核对飞书机器人的签名密钥与 Webhook 地址（重建机器人后两者都会变），不再误导去开 NTP
 > * 服务器时间获取增加主动探测（飞书响应无 `Date` 头时向可信端点取），时钟偏差判断更可靠
@@ -269,6 +277,14 @@ sudo bash uninstall.sh
 
 Designed for long-term, unattended operation on Pi-Star systems. Validated on **Pi-Star 4.3.7 (Debian 12 Bookworm)** and still compatible with **Pi-Star 4.2.x (Bullseye)**.
 
+> **v3.6.6 — performance optimizations**
+> * Feishu signing now guards the timestamp: on a cold boot without an RTC, when the wall clock is clearly invalid (before 2020) it skips the doomed signed attempt and signs directly with server time, saving one wasted round-trip.
+> * TLS contexts (verified/insecure) are built once and reused globally, avoiding repeated loading of the system CA store on retries; the insecure context no longer loads CAs at all.
+> * CPU usage now prefers `/proc/stat` (pure file read, no subprocess), with `top` as fallback — refreshing the web panel no longer spawns a `top` process each time.
+> * `_safe_url()` is computed once per call instead of re-parsing the URL in every retry/error branch.
+> * Chinese-character detection is now a module-level precompiled regex, removing per-call function creation and character-by-character scanning in geo lookups.
+> * Tests increased from 103 to 112.
+>
 > **v3.6.5 — accurate 19021 diagnostics for Feishu**
 > * Feishu `19021` now reports the *actually observed* cause: if the clock is in sync it points to a signing-secret / webhook mismatch (`sign match fail`) and tells you to re-copy the bot's secret and URL (both change when the bot is recreated) — no more false "enable NTP" advice.
 > * Server time is now also probed proactively from trusted endpoints when the failing webhook carries no `Date` header, making the clock assessment reliable.

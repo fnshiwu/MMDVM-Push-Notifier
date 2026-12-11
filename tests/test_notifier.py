@@ -234,5 +234,22 @@ class TestClockSkewRecovery(unittest.TestCase):
         self.assertIsNone(PushService._server_timestamp())
 
 
+class TestLocalTimestampGuard(unittest.TestCase):
+    """A cold-booted, RTC-less Pi can read 1970; never sign with an absurd ts."""
+
+    def test_rejects_pre_2020_clock(self):
+        self.assertIsNone(PushService._local_timestamp(now=0.0))            # 1970
+        self.assertIsNone(PushService._local_timestamp(now=1500000000.0))   # 2017
+
+    def test_accepts_plausible_clock(self):
+        self.assertEqual(PushService._local_timestamp(now=1730000000.0), "1730000000")
+
+    def test_defaults_to_real_time(self):
+        import time
+        ts = PushService._local_timestamp()
+        self.assertIsNotNone(ts)
+        self.assertGreaterEqual(int(ts), 1577836800)
+
+
 if __name__ == '__main__':
     unittest.main()
