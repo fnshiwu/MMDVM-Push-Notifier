@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/fnshiwu/MMDVM-Push-Notifier/releases"><img src="https://img.shields.io/github/v/release/fnshiwu/MMDVM-Push-Notifier?style=flat-square&color=blue" alt="release"></a>
+  <a href="https://gitee.com/fnshiwu/MMDVM-Push-Notifier"><img src="https://gitee.com/fnshiwu/MMDVM-Push-Notifier/badge/star.svg" alt="gitee star"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.9--3.13-blue.svg?style=flat-square" alt="python"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg?style=flat-square" alt="license"></a>
 </p>
@@ -164,7 +164,7 @@ MMDVM-Push-Notifier/
 ```bash
 rpi-rw
 cd /home/pi-star
-git clone https://github.com/fnshiwu/MMDVM-Push-Notifier.git
+git clone https://gitee.com/fnshiwu/MMDVM-Push-Notifier.git
 cd MMDVM-Push-Notifier
 sudo bash install.sh
 ```
@@ -434,7 +434,7 @@ MMDVM-Push-Notifier/
 ```bash
 rpi-rw
 cd /home/pi-star
-git clone https://github.com/fnshiwu/MMDVM-Push-Notifier.git
+git clone https://gitee.com/fnshiwu/MMDVM-Push-Notifier.git
 cd MMDVM-Push-Notifier
 sudo bash install.sh
 ```

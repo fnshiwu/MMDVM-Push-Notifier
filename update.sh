@@ -10,6 +10,9 @@ warn() { echo "${YLW}⚠${NC} $*"; }
 err()  { echo "${RED}✗${NC} $*"; }
 
 INSTALL_DIR="/home/pi-star/MMDVM-Push-Notifier"
+# 国内更新源（Gitee 镜像）；如需从 GitHub 更新可设置 MMDVM_PUSH_REMOTE 覆盖
+# Domestic update source (Gitee mirror); override with MMDVM_PUSH_REMOTE to use GitHub
+GITEE_REMOTE="${MMDVM_PUSH_REMOTE:-https://gitee.com/fnshiwu/MMDVM-Push-Notifier.git}"
 BRANCH="${MMDVM_PUSH_BRANCH:-main}"
 BACKUP_DIR="/home/pi-star/mmdvm-push-backup-$(date +%Y%m%d-%H%M%S)"
 CONFIG_FILE="/etc/mmdvm_push.json"
@@ -75,6 +78,22 @@ if [ -d .git ]; then
     IS_GIT=1
     git config --global --add safe.directory "$INSTALL_DIR" 2>/dev/null
     PREV_SHA=$(git rev-parse HEAD 2>/dev/null)
+    # Ensure origin points at the domestic Gitee mirror so updates do not get
+    # stuck on a slow/unreachable GitHub. A pre-existing remote is rewritten
+    # only when it still targets GitHub; a user override via MMDVM_PUSH_REMOTE
+    # is always respected. 确保 origin 指向国内 Gitee 镜像，避免更新卡在慢速/
+    # 不可达的 GitHub；仅当 origin 仍指向 GitHub 时才改写，用户可用
+    # MMDVM_PUSH_REMOTE 覆盖。
+    CUR_ORIGIN=$(git config --get remote.origin.url 2>/dev/null || true)
+    if [ -n "$CUR_ORIGIN" ] && printf '%s' "$CUR_ORIGIN" | grep -qi 'github\.com'; then
+        if git remote set-url origin "$GITEE_REMOTE" 2>/dev/null; then
+            warn "已把更新源从 GitHub 切换到 Gitee（国内镜像）"
+        else
+            warn "切换 Gitee 更新源失败，将继续使用原地址"
+        fi
+    elif [ -z "$CUR_ORIGIN" ]; then
+        git remote add origin "$GITEE_REMOTE" 2>/dev/null || warn "无法添加 origin，将继续使用现有远端"
+    fi
     if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
         warn "工作区有本地改动，将被 git reset 丢弃（备份在 $BACKUP_DIR）"
     fi
