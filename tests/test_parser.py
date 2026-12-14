@@ -65,6 +65,44 @@ class TestParserPiStar43(unittest.TestCase):
         self.assertEqual(e['target'], "CQCQCQ")
         self.assertEqual(e['slot'], "")
 
+    def test_dstar_network_with_equipment_suffix(self):
+        """D-Star network lines append a device suffix after the callsign
+        (e.g. "BG4KEV  /QSO1"); the base callsign stays clean and the equipment
+        is surfaced separately in the 'equip' field.
+        D-Star 网络行会在呼号后追加设备型号后缀（BG4KEV  /QSO1）；呼号保持干净，
+        设备型号单独存入 equip 字段。"""
+        cases = [
+            # (line, expected_call, expected_equip)
+            ("M: 2026-12-14 13:49:08.984 D-Star, received network end of transmission "
+             "from BH7MYN  /705  to CQCQCQ  , 0.6 seconds, 9% packet loss, BER: 0.0%",
+             "BH7MYN", "705"),
+            ("M: 2026-12-14 13:52:21.671 D-Star, received network end of transmission "
+             "from BG4KEV  /QSO1 to CQCQCQ  , 15.0 seconds, 0% packet loss, BER: 1.1%",
+             "BG4KEV", "QSO1"),
+            # Empty equipment field (slash followed by spaces only) -> no equip
+            ("M: 2026-12-14 13:51:15.202 D-Star, received network end of transmission "
+             "from BG4IGX  /     to CQCQCQ  , 0.4 seconds, 0% packet loss, BER: 0.0%",
+             "BG4IGX", ""),
+        ]
+        for line, expected_call, expected_equip in cases:
+            e = parser.parse_line(line)
+            self.assertIsNotNone(e, line)
+            self.assertEqual(e['call'], expected_call, line)
+            self.assertEqual(e['equip'], expected_equip, line)
+            self.assertEqual(e['mode'], "D-Star")
+            self.assertEqual(e['target'], "CQCQCQ")
+            self.assertEqual(e['slot'], "")
+            # D-Star "end of transmission" (no "voice") is still voice
+            self.assertTrue(e['is_voice'])
+
+    def test_non_dstar_has_no_equip(self):
+        """DMR/YSF lines must not carry an equipment field | DMR/YSF 行不应有设备字段"""
+        line = ("DMR Slot 2, received RF end of voice transmission from BA4SMQ to TG 46001, "
+                "3.4 seconds, 0% packet loss, BER: 0.1%")
+        e = parser.parse_line(line)
+        self.assertIsNotNone(e)
+        self.assertEqual(e['equip'], "")
+
     def test_ysf_line(self):
         line = "YSF, received RF end of voice transmission from BG5XXX to ALL, 2.5 seconds, BER: 1.5%"
         e = parser.parse_line(line)

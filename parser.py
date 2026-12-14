@@ -29,9 +29,17 @@ _MODE_PATTERNS = (
 #   "end of [voice|data] transmission from <call> to <target>, <dur> second(s)[, N% packet loss]
 #    [, BER: x.x%][, RSSI: -nn dBm]"
 # forward slashes are literal here, no escaping problem
+# D-Star logs append a device/equipment suffix after the callsign, separated by
+# whitespace and a slash: "BG4KEV  /QSO1", "BH7MYN  /705", "BG4IGX  /     ".
+# The base callsign is what matters for push/filtering, so the suffix is captured
+# separately and stripped. DMR/YSF/etc. have no such suffix, so the extra group
+# simply never matches for them.
+# D-Star 日志会在呼号后追加「空格 + 斜杠 + 设备型号」后缀（如 BG4KEV  /QSO1）。
+# 推送/过滤只需要干净呼号，故将后缀单独捕获并剥离；DMR/YSF 等无此后缀，不受影响。
 _re_master = re.compile(
     r'end\s+of\s+(?P<v_type>voice\s+|data\s+)?transmission\s+from\s+'
-    r'(?P<call>[A-Z0-9][A-Z0-9/\-]*)\s+to\s+'
+    r'(?P<call>[A-Z0-9][A-Z0-9/\-]*?)\s*'
+    r'(?P<equip>/\s*[A-Z0-9]*\s*)?\s+to\s+'
     r'(?P<target>[^,]+?)\s*,\s*'
     r'(?P<dur>\d+(?:\.\d+)?)\s*(?:seconds?|secs?)'
     r'(?:\s*,\s*(?P<loss>\d+)\s*%\s*packet\s+loss)?'
@@ -69,6 +77,21 @@ def parse_line(line: str):
         return None
 
     call = m.group('call').upper()
+    # The D-Star equipment suffix (e.g. "/QSO1", "/705") is kept separate: the
+    # callsign stays clean for focus/ignore/self matching, while the equipment
+    # is surfaced in the push message. Empty suffix ("/     ") -> empty string.
+    # D-Star 设备型号后缀（/QSO1、/705）单独保留：呼号保持干净供名单匹配，
+    # 设备型号用于推送展示；空后缀（"/     "）视为无。
+    equip = (m.group('equip') or '').strip().lstrip('/').strip()
+    # Safety net: if the call itself still carries a slash (regex edge cases),
+    # split it off and merge into equip.
+    slash = call.find('/')
+    if slash != -1:
+        tail = call[slash + 1:].strip()
+        if tail and not equip:
+            equip = tail
+        call = call[:slash]
+    call = call.strip()
     target = _clean_target(m.group('target'))
     if not call or not target:
         return None
@@ -137,5 +160,6 @@ def parse_line(line: str):
         "is_voice": is_voice,
         "slot": slot,
         "mode": mode,
+        "equip": equip,
     }
 

@@ -18,6 +18,11 @@
 
 面向 Pi-Star 的长期稳定运行场景设计，已在 **Pi-Star 4.3.7（Debian 12 Bookworm）** 实机验证，并向下兼容 **Pi-Star 4.2.x（Bullseye）**。
 
+> **v3.6.9 更新重点（D-Star 设备识别版）**
+> * 修复 D-Star 通联不推送：日志呼号后追加的「空格 + 斜杠 + 设备型号」后缀（如 `BG4KEV  /QSO1`、`BH7MYN  /705`）导致正则解析失败、整行被静默丢弃
+> * 呼号保持干净供名单匹配，设备型号单独提取为 `equip` 字段，推送消息新增 `📱 设备` 行
+> * 标题已含模式标识（`· D-Star`/`· DMR`），删除正文中重复的 `📶 模式` 行
+>
 > **v3.6.8 更新重点（代码清理版）**
 > * 删除 CPU 采集里一处不可达的 `try/except`（`/proc/stat` 读取函数内部已吞异常返回 `None`，外层再包一层实为死代码）
 > * 飞书冷启动重签被拒的日志更精确：19021 时明确指向「签名密钥不匹配」，并透传真实业务码，限流等其他错误也清晰可见
@@ -288,6 +293,11 @@ sudo bash uninstall.sh
 
 Designed for long-term, unattended operation on Pi-Star systems. Validated on **Pi-Star 4.3.7 (Debian 12 Bookworm)** and still compatible with **Pi-Star 4.2.x (Bullseye)**.
 
+> **v3.6.9 — D-Star device recognition**
+> * Fixed D-Star transmissions not being pushed: the "space + slash + device" suffix after the callsign (e.g. `BG4KEV  /QSO1`, `BH7MYN  /705`) broke the regex and the whole line was silently dropped
+> * The callsign now stays clean for list matching; the device suffix is extracted into an `equip` field and surfaced as a `📱 Device` line in push messages
+> * The title already carries the mode (`· D-Star`/`· DMR`), so the redundant `📶 Mode` body line was removed
+>
 > **v3.6.8 — code cleanup**
 > * Removed an unreachable `try/except` around the `/proc/stat` CPU read (the reader already swallows exceptions and returns `None`, so the outer guard was dead code)
 > * Feishu cold-boot rejection logging is now more precise: a `19021` explicitly points to a signing-secret mismatch, while the real business code is surfaced so other errors (rate limits, etc.) stay visible

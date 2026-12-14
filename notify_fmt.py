@@ -34,6 +34,7 @@ def format_message(conf: dict, event: dict, temp_str: str, info: dict):
     ber = _e(event['ber'])
     slot = _e(event['slot'])
     mode = (event.get('mode') or '').strip()
+    equip = (event.get('equip') or '').strip()
     rssi = (event.get('rssi') or '').strip()
     loc_en = _e(info.get('loc_en', info.get('loc', '')))
     loc_cn = _e(info.get('loc_cn', info.get('loc', '')))
@@ -53,8 +54,8 @@ def format_message(conf: dict, event: dict, temp_str: str, info: dict):
             f"📦 <b>Loss</b>: {loss}%",
             f"📉 <b>BER</b>: {ber}%",
         ]
-        if mode:
-            body_parts.append(f"📶 <b>Mode</b>: {_e(mode)}")
+        if equip:
+            body_parts.append(f"📱 <b>Device</b>: {_e(equip)}")
         if rssi:
             body_parts.append(f"📡 <b>RSSI</b>: {_e(rssi)} dBm")
         body_parts.append(f"🌡️ <b>Temp</b>: {_e(temp_str)}")
@@ -71,8 +72,8 @@ def format_message(conf: dict, event: dict, temp_str: str, info: dict):
             f"📦 <b>丢失</b>: {loss}%",
             f"📉 <b>误码</b>: {ber}%",
         ]
-        if mode:
-            body_parts.append(f"📶 <b>模式</b>: {_e(mode)}")
+        if equip:
+            body_parts.append(f"📱 <b>设备</b>: {_e(equip)}")
         if rssi:
             body_parts.append(f"📡 <b>信号</b>: {_e(rssi)} dBm")
         body_parts.append(f"🌡️ <b>温度</b>: {_e(temp_str)}")
