@@ -19,7 +19,8 @@ err()  { echo "${RED}✗${NC} $*"; }
 # =========================
 PISTAR_VER="unknown"
 if [ -f /etc/pistar-release ]; then
-    PISTAR_VER=$(grep -oP 'Version=\K[^ ]+' /etc/pistar-release 2>/dev/null || echo "unknown")
+    PISTAR_VER=$(sed -nE 's/^[[:space:]]*Version[[:space:]]*=[[:space:]]*"?([0-9][^"[:space:]]*).*/\1/p' /etc/pistar-release 2>/dev/null | head -1)
+    [ -n "$PISTAR_VER" ] || PISTAR_VER="unknown"
 fi
 DEBIAN_VER=$(cat /etc/debian_version 2>/dev/null || echo "unknown")
 PY_VER=$(python3 --version 2>&1 || echo "python3 missing")

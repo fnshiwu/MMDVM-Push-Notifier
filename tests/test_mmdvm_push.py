@@ -228,5 +228,40 @@ class TestClockSync(unittest.TestCase):
             monitor._system_clock_synced = original
 
 
+class TestPistarVersionParse(unittest.TestCase):
+    def test_ini_section_with_spaces(self):
+        text = "[Pi-Star]\nVersion = 4.3.7\nBuild = 20260501\n"
+        self.assertEqual(m._parse_pistar_version(text), "4.3.7")
+
+    def test_legacy_compact_line(self):
+        self.assertEqual(m._parse_pistar_version("Version=4.1.8\n"), "4.1.8")
+
+    def test_quoted_and_no_space_before_value(self):
+        self.assertEqual(m._parse_pistar_version('[Pi-Star]\nVersion="4.2.6"\n'), "4.2.6")
+        self.assertEqual(m._parse_pistar_version("[Pi-Star]\nVersion= 4.2.6\n"), "4.2.6")
+
+    def test_other_section_ignored_when_pistar_section_present(self):
+        text = "[Other]\nVersion = 1.0\n[Pi-Star]\nVersion = 4.3.7\n"
+        self.assertEqual(m._parse_pistar_version(text), "4.3.7")
+
+    def test_missing_or_unparsable_returns_unknown(self):
+        self.assertEqual(m._parse_pistar_version(""), "unknown")
+        self.assertEqual(m._parse_pistar_version("[Pi-Star]\nBuild = x\n"), "unknown")
+
+    def test_shell_scripts_tolerate_spaces(self):
+        for name in ("install.sh", "diagnose.sh"):
+            src = (os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + "/" + name)
+            with open(src, encoding="utf-8") as fh:
+                body = fh.read()
+            self.assertIn("Version[[:space:]]*=[[:space:]]*", body, name)
+            self.assertNotIn("Version=\\K", body, name)
+
+    def test_panel_regex_tolerates_spaces(self):
+        src = (os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + "/push_admin.php")
+        with open(src, encoding="utf-8") as fh:
+            body = fh.read()
+        self.assertIn("Version\\s*=\\s*", body)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -21,7 +21,8 @@ echo " 时间: $(date '+%Y-%m-%d %H:%M:%S %Z')"
 echo "=========================================="
 
 PISTAR_VER="unknown"
-[ -f /etc/pistar-release ] && PISTAR_VER=$(grep -oP 'Version=\K[^ ]+' /etc/pistar-release 2>/dev/null || echo "unknown")
+[ -f /etc/pistar-release ] && PISTAR_VER=$(sed -nE 's/^[[:space:]]*Version[[:space:]]*=[[:space:]]*"?([0-9][^"[:space:]]*).*/\1/p' /etc/pistar-release 2>/dev/null | head -1)
+[ -n "$PISTAR_VER" ] || PISTAR_VER="unknown"
 DEBIAN_VER=$(cat /etc/debian_version 2>/dev/null || echo "unknown")
 echo "Pi-Star: $PISTAR_VER   Debian: $DEBIAN_VER"
 echo "Python: $(python3 --version 2>&1)"

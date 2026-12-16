@@ -11,6 +11,7 @@ Tested against Python 3.9 - 3.13 (no removed/deprecated stdlib APIs).
 import os
 import sys
 import json
+import re
 import glob
 import time
 import signal
@@ -86,13 +87,32 @@ def _read_first_line(path: str) -> str:
         return ""
 
 
+def _parse_pistar_version(text: str) -> str:
+    """Extract version from /etc/pistar-release.
+
+    Real file is INI-style with a [Pi-Star] section and often spaces around
+    '=' ("Version = 4.3.7"), so a bare startswith("Version=") test misses it.
+    """
+    fallback = ""
+    in_pistar_section = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            in_pistar_section = stripped[1:-1].strip().lower() == "pi-star"
+            continue
+        m = re.match(r'^\s*Version\s*=\s*["\']?([0-9][0-9A-Za-z._+-]*)', line, re.IGNORECASE)
+        if m:
+            if in_pistar_section:
+                return m.group(1)
+            if not fallback:
+                fallback = m.group(1)
+    return fallback or "unknown"
+
+
 PISTAR_VERSION = "unknown"
 try:
     with open("/etc/pistar-release", "r", encoding="utf-8", errors="ignore") as _f:
-        for _line in _f:
-            if _line.startswith("Version="):
-                PISTAR_VERSION = _line.strip().split("=", 1)[1].strip()
-                break
+        PISTAR_VERSION = _parse_pistar_version(_f.read())
 except OSError:
     pass
 

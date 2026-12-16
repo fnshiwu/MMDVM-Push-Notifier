@@ -53,7 +53,8 @@ $detected_lang = (stripos($accept, 'zh') !== false) ? 'cn' : 'en';
 $pistar_version = 'unknown';
 if (is_readable('/etc/pistar-release')) {
     $release = (string)@file_get_contents('/etc/pistar-release');
-    if (preg_match('/Version=([0-9][0-9.]*)/', $release, $m)) {
+    // Pi-Star writes INI-style "Version = 4.3.7" (spaces around '=').
+    if (preg_match('/^\s*Version\s*=\s*"?([0-9][^\s"]*)/mi', $release, $m)) {
         $pistar_version = $m[1];
     }
 }
