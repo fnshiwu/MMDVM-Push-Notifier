@@ -37,7 +37,7 @@ from config import ConfigManager
 # =========================
 # Global Constants | 全局常量
 # =========================
-VERSION = "v3.6.9"
+VERSION = "v3.6.10"
 CONFIG_FILE = os.environ.get("MMDVM_PUSH_CONFIG", "/etc/mmdvm_push.json")
 LOCAL_ID_FILE = "/usr/local/etc/nextionUsers.csv"
 
@@ -49,7 +49,7 @@ LOG_GLOBS = ("MMDVM-*.log", "MMDVM*.log", "mmdvmhost*.log", "mmdvm*.log")
 MEMORY_CHECK_INTERVAL = 3600   # Seconds between self memory audits
 MEMORY_THRESHOLD_KB = 96 * 1024  # Warn above 96 MB RSS
 LOG_CHECK_INTERVAL = 5         # Seconds between rotation/truncation checks
-MAX_LOG_ITERATIONS = 200000    # Max read loop iterations before reopening
+UNPARSED_LOG_INTERVAL = 60     # Rate limit for parse-miss warnings
 STALE_LOG_WARN = 900           # Warn if the MMDVM log has not been written for 15 min
 BOOT_NOTICE_ATTEMPTS = 5
 BOOT_NOTICE_INTERVAL = 6
@@ -201,8 +201,13 @@ def _usable(path: str) -> bool:
 # =========================
 # Monitor Logic | 监控逻辑
 # =========================
+_RE_END_LINE = re.compile(r'end\s+of\s+(?:voice\s+|data\s+)?transmission\s+from\s', re.IGNORECASE)
+_RE_DATED_LOG = re.compile(r'^MMDVM-(\d{4}-\d{2}-\d{2})\.log$')
+
+
 class MMDVMMonitor:
     def __init__(self):
+        self._unparsed_warned_at = 0.0
         self.last_msg: Dict[str, Any] = {"call": "", "target": "", "ts": 0}
         # Per-(call, target) dedup timestamps, so A-B-A alternation is handled
         # 按 (呼号, 目标) 记录去重时间，A-B-A 交替不会再重复推送
@@ -279,6 +284,15 @@ class MMDVMMonitor:
         except Exception as e:
             logger.error("Error finding log file: %s", e)
         return None
+
+    @staticmethod
+    def _is_next_day_log(old: Optional[str], new: str) -> bool:
+        """True only for a later dated log, so old history is never replayed | 仅更晚日期的日志"""
+        if not old:
+            return False
+        a = _RE_DATED_LOG.match(os.path.basename(old))
+        b = _RE_DATED_LOG.match(os.path.basename(new))
+        return bool(a and b and b.group(1) > a.group(1))
 
     # ---------- network ----------
     @staticmethod
@@ -420,8 +434,11 @@ class MMDVMMonitor:
                     time.sleep(5)
                     continue
 
+                # After a date rollover the new file already holds lines: read them all.
+                # 换日后新文件里已有内容，从头读，避免漏掉跨天的第一批通联。
+                from_start = self._is_next_day_log(self.current_log, current_log)
                 self.current_log = current_log
-                self._tail_log(current_log)
+                self._tail_log(current_log, from_start)
 
             except KeyboardInterrupt:
                 logger.info("Shutdown signal received.")
@@ -469,13 +486,11 @@ class MMDVMMonitor:
             logger.error("Temperature alert error: %s", e)
         self._last_temp_check = now_ts
 
-    def _tail_log(self, log_file: str):
-        iteration_count = 0
-        start_time = time.time()
-
+    def _tail_log(self, log_file: str, from_start: bool = False):
         try:
             with open(log_file, "r", encoding="utf-8", errors="ignore") as fh:
-                fh.seek(0, 2)
+                if not from_start:
+                    fh.seek(0, 2)
                 st_open = os.fstat(fh.fileno())
                 inode = st_open.st_ino
                 # fh.tell() on a text stream is an opaque cookie, not a byte offset,
@@ -483,18 +498,9 @@ class MMDVMMonitor:
                 # 文本流的 tell() 是不透明 cookie，不能与 st_size 比较；改用两次 stat 的尺寸差判断截断。
                 last_size = st_open.st_size
                 last_check = time.time()
+                pending = ""  # half-written line | 尚未写完的半行
 
                 while RUNNING:
-                    iteration_count += 1
-
-                    if time.time() - start_time > 3600:
-                        iteration_count = 0
-                        start_time = time.time()
-
-                    if iteration_count > MAX_LOG_ITERATIONS:
-                        logger.info("Max iterations reached, reloading log file...")
-                        return
-
                     # Temperature alert is scheduled here (single owner) | 温度告警调度
                     conf = ConfigManager.get_config(CONFIG_FILE)
                     self._maybe_temp_alert(conf)
@@ -526,7 +532,7 @@ class MMDVMMonitor:
 
                         new_log = self.get_latest_log(conf)
                         if new_log and os.path.abspath(new_log) != os.path.abspath(log_file):
-                            for line in fh.readlines():
+                            for line in (pending + fh.read()).splitlines(True):
                                 self.process_line(line)
                             return
 
@@ -545,6 +551,10 @@ class MMDVMMonitor:
                         time.sleep(sleep_time)
                         continue
 
+                    pending += line
+                    if not pending.endswith("\n"):
+                        continue
+                    line, pending = pending, ""
                     self.process_line(line)
 
         except Exception as e:
@@ -575,6 +585,11 @@ class MMDVMMonitor:
     def process_line(self, line: str):
         event = parse_line(line)
         if not event:
+            now = time.time()
+            if (_RE_END_LINE.search(line)
+                    and now - self._unparsed_warned_at >= UNPARSED_LOG_INTERVAL):
+                self._unparsed_warned_at = now
+                logger.warning("UNPARSED %s", line.strip()[:200])
             return
 
         conf = ConfigManager.get_config(CONFIG_FILE)
@@ -648,6 +663,7 @@ class MMDVMMonitor:
             parser_ok = False
 
         push_fail = _recent_push_failures()
+        missed = _recent_push_failures(marker="] UNPARSED ")
 
         return {
             "version": VERSION,
@@ -677,6 +693,8 @@ class MMDVMMonitor:
             "parser_selftest": parser_ok,
             "push_failures_recent": push_fail["count"],
             "push_failure_last": push_fail["last"],
+            "parse_misses_recent": missed["count"],
+            "parse_miss_last": missed["last"],
             "ip": ip,
             "cpu_system": "%s%%" % cpu_sys,
             "cpu_process": "%s%%" % cpu_proc,
@@ -686,7 +704,7 @@ class MMDVMMonitor:
         }
 
 
-def _recent_push_failures(tail_bytes: int = 65536):
+def _recent_push_failures(tail_bytes: int = 65536, marker: str = "PUSH_FAILED"):
     """Count PUSH_FAILED markers in the tail of the app log | 统计日志尾部的推送失败
 
     The service writes one ``PUSH_FAILED`` line per undelivered notification, so the
@@ -702,7 +720,7 @@ def _recent_push_failures(tail_bytes: int = 65536):
             data = fh.read().decode("utf-8", errors="replace")
     except OSError:
         return {"count": 0, "last": ""}
-    lines = [ln for ln in data.splitlines() if "PUSH_FAILED" in ln]
+    lines = [ln for ln in data.splitlines() if marker in ln]
     return {"count": len(lines), "last": lines[-1].strip()[:200] if lines else ""}
 
 

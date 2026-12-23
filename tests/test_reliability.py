@@ -1,0 +1,127 @@
+"""Regression tests: tail boundaries, channel isolation, retry, parse misses."""
+import io
+import os
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+
+import mmdvm_push
+import notifier
+from notifier import PushService
+
+LINE = ("M: 2026-12-23 00:00:01.000 DMR Slot 2, received RF end of voice transmission "
+        "from BA4SMQ to TG 46001, 5.0 seconds, 0% packet loss, BER: 0.1%\n")
+
+
+def wait_for(cond, timeout=8.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        if cond():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+class TailTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.mon = mmdvm_push.MMDVMMonitor()
+        self.got = []
+        self.mon.process_line = self.got.append
+        self.mon._maybe_temp_alert = lambda conf: None
+        mmdvm_push.RUNNING = True
+        self.thread = None
+
+    def tearDown(self):
+        mmdvm_push.RUNNING = False
+        if self.thread:
+            self.thread.join(5)
+        mmdvm_push.RUNNING = True
+        self.tmp.cleanup()
+
+    def path(self, name, text=""):
+        p = os.path.join(self.tmp.name, name)
+        with open(p, "a", encoding="utf-8") as fh:
+            fh.write(text)
+        return p
+
+    def start(self, *args):
+        self.thread = threading.Thread(target=self.mon._tail_log, args=args, daemon=True)
+        self.thread.start()
+        time.sleep(0.4)
+
+    def test_half_written_line_is_delivered_once_and_whole(self):
+        log = self.path("MMDVM-2026-12-23.log", "old\n")
+        self.start(log)
+        self.path("MMDVM-2026-12-23.log", LINE[:-20])
+        time.sleep(1.2)
+        self.assertEqual(self.got, [])
+        self.path("MMDVM-2026-12-23.log", LINE[-20:])
+        self.assertTrue(wait_for(lambda: self.got))
+        self.assertEqual(self.got, [LINE])
+
+    def test_new_day_log_is_read_from_the_start(self):
+        old = self.path("MMDVM-2026-12-22.log", "old\n")
+        new = self.path("MMDVM-2026-12-23.log", LINE)
+        self.assertTrue(self.mon._is_next_day_log(old, new))
+        self.assertFalse(self.mon._is_next_day_log(new, old))
+        self.assertFalse(self.mon._is_next_day_log(None, new))
+        self.start(new, True)
+        self.assertTrue(wait_for(lambda: self.got))
+
+
+class ChannelTest(unittest.TestCase):
+    cfg = {"push_fs_enabled": True, "fs_webhook": "https://x/hook/a",
+           "push_wx_enabled": True, "wx_token": "t" * 12}
+
+    def setUp(self):
+        self.orig = {k: PushService.__dict__[k] for k in ("_push_feishu", "_push_wechat")}
+        self.release = threading.Event()
+
+    def tearDown(self):
+        self.release.set()
+        for k, v in self.orig.items():
+            setattr(PushService, k, v)
+
+    def test_slow_channel_does_not_delay_the_others(self):
+        sent = []
+
+        def slow(cls, *a):
+            self.release.wait(10)
+            return False
+
+        def fast(cls, config, title, body):
+            sent.append(title)
+            return True
+
+        PushService._push_feishu = classmethod(slow)
+        PushService._push_wechat = classmethod(fast)
+        futures = [PushService.send(self.cfg, str(i), "b") for i in range(5)]
+        self.assertTrue(wait_for(lambda: len(sent) == 5, 3))
+        self.assertEqual(sent, ["0", "1", "2", "3", "4"])
+        with self.assertLogs(notifier.__name__, "ERROR") as logs:
+            self.release.set()
+            self.assertTrue(all(f.result(5) for f in futures))
+        self.assertIn("PUSH_FAILED channel=feishu", "\n".join(logs.output))
+
+
+class RetryTest(unittest.TestCase):
+    def test_429_is_retryable(self):
+        def boom(*a, **k):
+            raise urllib.error.HTTPError("u", 429, "slow down", {}, io.BytesIO(b""))
+        orig = notifier.urllib.request.urlopen
+        notifier.urllib.request.urlopen = boom
+        try:
+            self.assertEqual(PushService._attempt("https://x", b"", False, None)[0], "error")
+        finally:
+            notifier.urllib.request.urlopen = orig
+
+
+class ParseMissTest(unittest.TestCase):
+    def test_unrecognised_end_line_is_reported(self):
+        mon = mmdvm_push.MMDVMMonitor()
+        with self.assertLogs("mmdvm_push", "WARNING") as logs:
+            mon.process_line("M: x DMR end of voice transmission from ??? somewhere")
+        self.assertIn("UNPARSED", logs.output[0])

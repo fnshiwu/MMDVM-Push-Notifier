@@ -9,7 +9,6 @@ from typing import Dict
 from copy import deepcopy
 
 # Global constants | 全局常量
-PUSH_MAX_WORKERS = 3  # Maximum push worker threads | 最大推送工作线程数
 PUSH_RETRY = 2  # Number of push retries | 推送重试次数
 PUSH_MAX_QUEUE = 64  # Max queued notifications before dropping | 队列上限，超出即丢弃
 PUSH_TIME_BUDGET = 25.0  # Hard wall-clock budget per channel (seconds) | 单渠道总耗时上限
@@ -201,7 +200,7 @@ class ConfigManager:
 
             try:
                 mtime = os.path.getmtime(path)
-                if mtime > cls._last_mtime:
+                if mtime != cls._last_mtime:
                     with open(path, "r", encoding="utf-8") as f:
                         raw = json.load(f)
                     cls._config = cls._validate_config(raw)

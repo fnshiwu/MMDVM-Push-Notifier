@@ -26,17 +26,16 @@ import collections
 import urllib.request
 import urllib.error
 import urllib.parse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, Dict, Optional, Tuple
 
 # Import constants from config module | 从 config 模块导入常量
 try:
-    from config import PUSH_MAX_WORKERS, PUSH_RETRY, PUSH_MAX_QUEUE, PUSH_TIME_BUDGET
+    from config import PUSH_RETRY, PUSH_MAX_QUEUE, PUSH_TIME_BUDGET
 except ImportError:
     # Fallback if config module not available | 如果 config 模块不可用则使用默认值
-    PUSH_MAX_WORKERS = 3
     PUSH_RETRY = 2
     PUSH_MAX_QUEUE = 64
     PUSH_TIME_BUDGET = 25.0
@@ -123,11 +122,9 @@ def html_to_lark_md(text: str) -> str:
 
 class PushService:
     """Multi-platform push notification service | 多平台推送通知服务"""
-    _max_workers = PUSH_MAX_WORKERS
-    _executor: Optional[ThreadPoolExecutor] = None
-    _executor_lock = threading.Lock()  # Thread-safe executor management | 线程安全的执行器管理
-    _pending_lock = threading.Lock()
-    _pending = 0           # In-flight + queued tasks | 在途与排队任务数
+    _executors: Dict[str, ThreadPoolExecutor] = {}
+    _executor_lock = threading.Lock()  # guards _executors and _pending
+    _pending: Dict[str, int] = {}      # per channel: in-flight + queued | 各渠道排队数
     _tls_lock = threading.Lock()
     _insecure_uses = 0     # How many times we downgraded TLS | TLS 降级次数
     _stats_lock = threading.Lock()
@@ -140,14 +137,30 @@ class PushService:
 
     # ---------- executor ----------
     @classmethod
-    def _ensure_executor(cls) -> Optional[ThreadPoolExecutor]:
-        """Ensure executor exists, returns None if shutdown | 确保执行器存在，关闭时返回 None"""
+    def _submit(cls, channel: str, fn) -> Optional[Future]:
+        """Queue on the channel's own single worker: isolated and in order.
+
+        每个渠道独立的单线程队列：互不阻塞且保持顺序。队列满返回 None。
+        """
         with cls._executor_lock:
-            if cls._executor is None:
-                cls._executor = ThreadPoolExecutor(max_workers=cls._max_workers)
-                logging.getLogger(__name__).info(
-                    "ThreadPoolExecutor initialized with %s workers", cls._max_workers)
-            return cls._executor
+            if cls._pending.get(channel, 0) >= PUSH_MAX_QUEUE:
+                return None
+            executor = cls._executors.get(channel)
+            if executor is None:
+                executor = cls._executors[channel] = ThreadPoolExecutor(
+                    max_workers=1, thread_name_prefix="push-" + channel)
+            try:
+                future = executor.submit(fn)
+            except RuntimeError:
+                return None
+            cls._pending[channel] = cls._pending.get(channel, 0) + 1
+
+        def done(_):
+            with cls._executor_lock:
+                cls._pending[channel] -= 1
+
+        future.add_done_callback(done)
+        return future
 
     # ---------- stats ----------
     @classmethod
@@ -160,7 +173,7 @@ class PushService:
         """Snapshot of counters since process start | 进程启动以来的计数快照"""
         with cls._stats_lock:
             data = dict(cls._stats)
-            data["pending"] = cls._pending
+            data["pending"] = sum(cls._pending.values())
             data["recent_failures"] = list(cls._recent_failures)
             data["tls_downgraded"] = cls._insecure_uses
         return data
@@ -200,7 +213,8 @@ class PushService:
                 detail = e.read().decode("utf-8", errors="replace")[:200]
             except Exception:
                 pass
-            if 400 <= e.code < 500:
+            # 429 = rate limited: worth retrying | 限流应退避重试
+            if 400 <= e.code < 500 and e.code != 429:
                 return "http4xx", detail
             log.warning("HTTP %s for %s %s", e.code, safe_url, detail)
             return "error", detail
@@ -583,30 +597,28 @@ class PushService:
         )
 
     @classmethod
-    def _do_push_logic(cls, config: Dict, type_label: str, body_text: str, is_voice: bool) -> bool:
-        log = logging.getLogger(__name__)
-        if not cls.has_channel(config):
-            log.warning("No push channel enabled/configured, notification dropped")
-            cls._count("skipped")
-            return False
-
-        results = {}
+    def _channels(cls, config: Dict, type_label: str, body_text: str, is_voice: bool):
+        """Enabled channels as name -> callable | 已启用渠道"""
+        tasks = {}
         if config.get("push_fs_enabled") and config.get("fs_webhook"):
-            results["feishu"] = cls._push_feishu(config, type_label, body_text, is_voice)
+            tasks["feishu"] = lambda: cls._push_feishu(config, type_label, body_text, is_voice)
         if config.get("push_wx_enabled") and config.get("wx_token"):
-            results["pushplus"] = cls._push_wechat(config, type_label, body_text)
+            tasks["pushplus"] = lambda: cls._push_wechat(config, type_label, body_text)
         if config.get("push_tg_enabled") and config.get("tg_token") and config.get("tg_chat_id"):
-            results["telegram"] = cls._push_telegram(config, type_label, body_text)
+            tasks["telegram"] = lambda: cls._push_telegram(config, type_label, body_text)
+        return tasks
 
+    @classmethod
+    def _report(cls, results: Dict[str, bool], type_label: str) -> bool:
+        """Count one notification; log every failed channel | 统计并记录每个失败渠道"""
         success = any(results.values())
-        if success:
-            cls._count("ok")
-        else:
-            cls._count("failed")
-            failed = ",".join(k for k, v in results.items() if not v) or "none"
+        cls._count("ok" if success else "failed")
+        failed = ",".join(k for k, v in results.items() if not v)
+        if failed:
             # Stable marker so the admin panel can count failures from the log.
-            # 固定标记，便于面板从日志统计失败次数。
-            log.error("PUSH_FAILED channel=%s title=%s", failed, type_label)
+            # 固定标记，部分失败也记录，便于面板统计漏推。
+            logging.getLogger(__name__).error(
+                "PUSH_FAILED channel=%s title=%s", failed, type_label)
             with cls._stats_lock:
                 cls._recent_failures.append({
                     "time": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -615,25 +627,33 @@ class PushService:
                 })
         return success
 
-    @classmethod
-    def _run_task(cls, config: Dict, type_label: str, body_text: str, is_voice: bool) -> bool:
-        """Executor wrapper that always releases the pending slot | 释放队列计数的包装器"""
+    @staticmethod
+    def _run_channel(task) -> bool:
         try:
-            return cls._do_push_logic(config, type_label, body_text, is_voice)
+            return bool(task())
         except Exception as e:
             logging.getLogger(__name__).error("Push task crashed: %s", e)
             return False
-        finally:
-            with cls._pending_lock:
-                cls._pending = max(0, cls._pending - 1)
+
+    @classmethod
+    def _do_push_logic(cls, config: Dict, type_label: str, body_text: str, is_voice: bool) -> bool:
+        """Synchronous delivery (boot notice, --test) | 同步发送"""
+        tasks = cls._channels(config, type_label, body_text, is_voice)
+        if not tasks:
+            logging.getLogger(__name__).warning(
+                "No push channel enabled/configured, notification dropped")
+            cls._count("skipped")
+            return False
+        return cls._report({k: cls._run_channel(t) for k, t in tasks.items()}, type_label)
 
     @classmethod
     def send(cls, config: Dict, type_label: str, body_text: str,
              is_voice: bool = True, async_mode: bool = True):
         """Queue (or run) a notification.
 
-        Returns a ``Future`` in async mode (None when rejected), or a bool in sync
-        mode. 异步模式返回 Future（被拒绝时为 None），同步模式返回 bool。
+        Returns a ``Future`` in async mode (True if any channel delivered; None when
+        no channel could queue it), or a bool in sync mode.
+        异步模式返回 Future（全部渠道拒收时为 None），同步模式返回 bool。
         """
         log = logging.getLogger(__name__)
 
@@ -645,36 +665,40 @@ class PushService:
         if not async_mode:
             return cls._do_push_logic(config, type_label, body_text, is_voice)
 
-        with cls._pending_lock:
-            if cls._pending >= PUSH_MAX_QUEUE:
-                cls._count("dropped")
-                log.warning(
-                    "Push queue full (%s pending), dropping notification: %s",
-                    cls._pending, type_label)
-                return None
-            cls._pending += 1
+        queued, results = {}, {}
+        for name, task in cls._channels(config, type_label, body_text, is_voice).items():
+            future = cls._submit(name, lambda t=task: cls._run_channel(t))
+            if future is None:
+                log.warning("Push queue full or closed for %s, dropping: %s", name, type_label)
+                results[name] = False
+            else:
+                queued[name] = future
+        if not queued:
+            cls._count("dropped")
+            return None
 
-        executor = cls._ensure_executor()
-        if executor is None:
-            with cls._pending_lock:
-                cls._pending = max(0, cls._pending - 1)
-            log.warning("Cannot send: executor is shutdown")
-            return None
-        try:
-            return executor.submit(cls._run_task, config, type_label, body_text, is_voice)
-        except RuntimeError:
-            with cls._pending_lock:
-                cls._pending = max(0, cls._pending - 1)
-            log.warning("Executor rejected the task (shutting down), notification dropped")
-            return None
+        overall: Future = Future()
+        lock = threading.Lock()
+        remaining = [len(queued)]
+
+        def collect(name, future):
+            with lock:
+                results[name] = bool(not future.cancelled() and future.result())
+                remaining[0] -= 1
+                last = remaining[0] == 0
+            if last:
+                overall.set_result(cls._report(results, type_label))
+
+        for name, future in queued.items():
+            future.add_done_callback(lambda f, n=name: collect(n, f))
+        return overall
 
     @classmethod
     def shutdown(cls):
-        """Gracefully shutdown executor and wait for pending tasks | 优雅关闭执行器并等待待处理任务"""
+        """Gracefully shutdown executors and wait for pending tasks | 优雅关闭并等待任务"""
         with cls._executor_lock:
-            executor = cls._executor
-            cls._executor = None
-        if executor is not None:
+            executors, cls._executors = list(cls._executors.values()), {}
+        for executor in executors:
             executor.shutdown(wait=True)
-            logging.getLogger(__name__).info(
-                "ThreadPoolExecutor shutdown complete (stats: %s)", cls.stats())
+        if executors:
+            logging.getLogger(__name__).info("Push executors stopped (stats: %s)", cls.stats())
