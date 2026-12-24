@@ -37,10 +37,12 @@ try:
 except ImportError:
     # Fallback if config module not available | 如果 config 模块不可用则使用默认值
     PUSH_RETRY = 2
-    PUSH_MAX_QUEUE = 64
+    PUSH_MAX_QUEUE = 16
     PUSH_TIME_BUDGET = 25.0
 
 REQUEST_TIMEOUT = 10  # Seconds per HTTP request | 单次请求超时
+PUSH_MAX_AGE = 300    # Queued longer than this = stale, not sent | 排队超时即丢弃
+SHUTDOWN_DRAIN = 8    # Seconds to keep starting queued pushes on stop | 停服务时的发送窗口
 USER_AGENT = "MMDVM-Push-Notifier"
 # Trusted HTTP endpoints whose Date header gives real time on a clock-skewed Pi.
 # 时钟错乱时可从这些端点的 Date 头取到真实时间。
@@ -125,6 +127,7 @@ class PushService:
     _executors: Dict[str, ThreadPoolExecutor] = {}
     _executor_lock = threading.Lock()  # guards _executors and _pending
     _pending: Dict[str, int] = {}      # per channel: in-flight + queued | 各渠道排队数
+    _stop_deadline: Optional[float] = None
     _tls_lock = threading.Lock()
     _insecure_uses = 0     # How many times we downgraded TLS | TLS 降级次数
     _stats_lock = threading.Lock()
@@ -283,7 +286,7 @@ class PushService:
                 if not allow_insecure:
                     log.error(
                         "TLS verification failed for %s and the insecure fallback is disabled "
-                        "for this channel (credential travels inside the URL) — dropped",
+                        "for this channel (it carries a credential) — dropped",
                         safe_url)
                     return False, ""
                 if time.monotonic() >= deadline:
@@ -550,7 +553,7 @@ class PushService:
                        "content": html_content, "template": "html"}
             ok, body = cls._http_post("https://www.pushplus.plus/send",
                                       data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-                                      is_json=True)
+                                      is_json=True, allow_insecure=False)
             if not ok:
                 return False
             code = cls._json_field(body, "code")
@@ -627,8 +630,14 @@ class PushService:
                 })
         return success
 
-    @staticmethod
-    def _run_channel(task) -> bool:
+    @classmethod
+    def _run_channel(cls, task, queued_at: Optional[float] = None) -> bool:
+        if queued_at is not None:
+            now = time.monotonic()
+            if now - queued_at > PUSH_MAX_AGE or (
+                    cls._stop_deadline is not None and now > cls._stop_deadline):
+                logging.getLogger(__name__).warning("Stale or stopping: queued push not sent")
+                return False
         try:
             return bool(task())
         except Exception as e:
@@ -667,7 +676,8 @@ class PushService:
 
         queued, results = {}, {}
         for name, task in cls._channels(config, type_label, body_text, is_voice).items():
-            future = cls._submit(name, lambda t=task: cls._run_channel(t))
+            future = cls._submit(
+                name, lambda t=task, at=time.monotonic(): cls._run_channel(t, at))
             if future is None:
                 log.warning("Push queue full or closed for %s, dropping: %s", name, type_label)
                 results[name] = False
@@ -698,7 +708,9 @@ class PushService:
         """Gracefully shutdown executors and wait for pending tasks | 优雅关闭并等待任务"""
         with cls._executor_lock:
             executors, cls._executors = list(cls._executors.values()), {}
+        cls._stop_deadline = time.monotonic() + SHUTDOWN_DRAIN
         for executor in executors:
             executor.shutdown(wait=True)
+        cls._stop_deadline = None
         if executors:
             logging.getLogger(__name__).info("Push executors stopped (stats: %s)", cls.stats())

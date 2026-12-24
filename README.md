@@ -157,7 +157,7 @@ grep -a PUSH_FAILED /var/log/pi-star/mmdvm_push.log | tail -5
 常见原因：Token 失效、Chat ID 填的是用户名而不是数字 ID、飞书机器人被移出群。失败后去重记录会被释放，同一通联的后续日志行还会再试一次。
 
 ### 日志里出现 TLS / certificate 相关错误
-服务只对**证书校验错误**做降级，并且对「凭据在 URL 里」的渠道（Telegram、飞书）**禁止降级**，所以这类错误会直接失败而不是悄悄降级。
+飞书、Telegram、PushPlus 三个渠道**均禁止 TLS 降级**，所以这类错误会直接失败而不是悄悄降级。
 ```bash
 sudo apt install --reinstall ca-certificates    # 修复 CA 证书库后重启服务
 sudo systemctl restart mmdvm_push
@@ -360,7 +360,7 @@ grep -a PUSH_FAILED /var/log/pi-star/mmdvm_push.log | tail -5
 Common causes: expired token, chat id is a username instead of the numeric id, Feishu bot removed from the group. After a failure the dedup entry is released, so subsequent lines for the same QSO are retried.
 
 ### TLS / certificate errors in the log
-The service only downgrades on **certificate verification errors**, and **never** for channels with credentials in the URL (Telegram, Feishu), so these errors fail explicitly rather than silently downgrading.
+Feishu, Telegram and PushPlus **never** downgrade TLS, so certificate errors fail explicitly.
 ```bash
 sudo apt install --reinstall ca-certificates    # repair CA store, then restart
 sudo systemctl restart mmdvm_push

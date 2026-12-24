@@ -156,6 +156,13 @@ function keep_or_replace(string $new, string $old): string
     return $new === '' ? $old : $new;
 }
 
+/** Never write an empty file when encoding fails | 编码失败绝不写空文件 */
+function write_config(string $path, array $data): bool
+{
+    $json = json_encode($data, 448);
+    return $json !== false && @file_put_contents($path, $json, LOCK_EX) !== false;
+}
+
 // =========================
 // Config bootstrap | 配置初始化
 // =========================
@@ -176,14 +183,17 @@ if (!file_exists($configFile)) {
 
 $configRaw = @file_get_contents($configFile);
 $config = json_decode((string)$configRaw, true);
+$configError = false;
 if (!is_array($config)) {
+    $configError = $configRaw === false || trim($configRaw) !== '';
     $config = [];
-    $configError = true;
 }
-if (!isset($config['ui_lang']) || $config['ui_lang'] === '') {
+// A broken file is never rewritten: that would erase every token.
+// 配置解析失败时绝不回写，否则所有 Token 都会丢失。
+if (!$configError && empty($config['ui_lang'])) {
     $changed = disk_begin();
     $config['ui_lang'] = $detected_lang;
-    @file_put_contents($configFile, json_encode($config, 448));
+    write_config($configFile, $config);
     disk_end($changed);
 }
 
@@ -208,12 +218,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $action = '';
     }
 
+    if ($configError && in_array($action, ['save', 'set_lang'], true)) {
+        $msg = ($current_ui_lang === 'cn')
+            ? "❌ 配置文件无法解析，未做任何修改。请先修正 " . $configFile
+            : "❌ Config file cannot be parsed, nothing changed. Fix " . $configFile;
+        $action = '';
+    }
+
     if ($action === 'set_lang') {
         $lang_in = (($_POST['lang'] ?? '') === 'en') ? 'en' : 'cn';
         $config['ui_lang'] = $lang_in;
         $_SESSION['pistar_push_lang'] = $lang_in;
         $changed = disk_begin();
-        @file_put_contents($configFile, json_encode($config, 448));
+        write_config($configFile, $config);
         disk_end($changed);
         header('Location: ' . $selfUrl);
         exit;
@@ -242,7 +259,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $newConfig['push_wx_enabled']    = isset($_POST['wx_en']);
         $newConfig['wx_token']           = $wipe ? '' : keep_or_replace((string)($_POST['wx_token'] ?? ''), (string)($config['wx_token'] ?? ''));
         $newConfig['push_fs_enabled']    = isset($_POST['fs_en']);
-        $newConfig['fs_webhook']         = $wipe ? '' : clean_input_token($_POST['fs_webhook'] ?? '');
+        $newConfig['fs_webhook']         = $wipe ? '' : keep_or_replace((string)($_POST['fs_webhook'] ?? ''), (string)($config['fs_webhook'] ?? ''));
         $newConfig['fs_secret']          = $wipe ? '' : keep_or_replace((string)($_POST['fs_secret'] ?? ''), (string)($config['fs_secret'] ?? ''));
         $newConfig['ignore_list']        = trim((string)($_POST['ignore_list'] ?? ''));
         $newConfig['focus_list']         = trim((string)($_POST['focus_list'] ?? ''));
@@ -251,20 +268,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $newConfig['ui_lang']            = $current_ui_lang;
 
         $changed = disk_begin();
-        $writeRes = @file_put_contents($configFile, json_encode($newConfig, 448));
+        $saved = write_config($configFile, $newConfig);
         disk_end($changed);
 
-        if ($writeRes !== false) {
+        if ($saved) {
             $config = $newConfig;
             $msg = ($current_ui_lang === 'cn') ? "✅ 设置已保存！" : "✅ Settings Saved!";
         } else {
             $msg = ($current_ui_lang === 'cn')
-                ? "❌ 保存失败：磁盘只读或权限不足（可尝试 sudo rpi-rw）"
-                : "❌ Save failed: read-only filesystem or permission denied (try sudo rpi-rw).";
+                ? "❌ 保存失败：输入含无效字符，或磁盘只读/权限不足"
+                : "❌ Save failed: invalid characters, read-only filesystem or permission denied.";
         }
 
     } elseif ($action === 'update') {
-        @exec(sudo_cmd(escapeshellarg($updateScript)) . ' > /tmp/mmdvm_push_update.log 2>&1 &');
+        $updateLog = (string)tempnam(sys_get_temp_dir(), 'mmdvm_push_update_');
+        @exec(sudo_cmd(escapeshellarg($updateScript)) . ' > ' . escapeshellarg($updateLog) . ' 2>&1 &');
         $msg = ($current_ui_lang === 'cn')
             ? "🚀 更新已在后台进行，约 1 分钟后刷新本页查看版本"
             : "🚀 Update started in background, refresh in about a minute.";
@@ -623,7 +641,9 @@ $healthNote = $healthAsService ? '' : ($is_cn
 
             <thead><tr><th colspan="2"><?php echo h($lang['fs_set']); ?></th></tr></thead>
             <tr><td><?php echo h($lang['en']); ?>:</td><td><input type="checkbox" name="fs_en" <?php echo (!empty($config['push_fs_enabled'])) ? 'checked' : ''; ?> /></td></tr>
-            <tr><td>Webhook:</td><td><input type="text" name="fs_webhook" value="<?php echo h($config['fs_webhook'] ?? ''); ?>" autocomplete="off" /></td></tr>
+            <tr><td>Webhook:</td><td><input type="password" name="fs_webhook" value="" autocomplete="new-password"
+                       placeholder="<?php echo h(!empty($config['fs_webhook']) ? $secretPh : $emptyPh); ?>" />
+                <?php if (!empty($config['fs_webhook'])): ?><div class="hint"><?php echo h(mask_secret((string)$config['fs_webhook'])); ?></div><?php endif; ?></td></tr>
             <tr><td>Secret:</td><td>
                 <input type="password" name="fs_secret" value="" autocomplete="new-password"
                        placeholder="<?php echo h($fsSet ? $secretPh : $emptyPh); ?>" />

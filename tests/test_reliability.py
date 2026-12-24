@@ -125,3 +125,29 @@ class ParseMissTest(unittest.TestCase):
         with self.assertLogs("mmdvm_push", "WARNING") as logs:
             mon.process_line("M: x DMR end of voice transmission from ??? somewhere")
         self.assertIn("UNPARSED", logs.output[0])
+
+
+class AuditTest(unittest.TestCase):
+    def test_stale_queued_push_is_not_sent(self):
+        ran = []
+        old = time.monotonic() - notifier.PUSH_MAX_AGE - 1
+        self.assertFalse(PushService._run_channel(lambda: ran.append(1) or True, old))
+        self.assertEqual(ran, [])
+
+    def test_failed_temp_alert_rearms(self):
+        mon = mmdvm_push.MMDVMMonitor()
+        mon.alerts._armed = False
+        future = notifier.Future()
+        future.set_result(False)
+        mon._on_temp_push_done(future)
+        self.assertTrue(mon.alerts.armed)
+
+    def test_pushplus_never_downgrades_tls(self):
+        seen = []
+        orig = PushService.__dict__["_http_post"]
+        PushService._http_post = classmethod(lambda cls, *a, **k: seen.append(k) or (False, ""))
+        try:
+            PushService._push_wechat({"wx_token": "x" * 12}, "t", "b")
+        finally:
+            PushService._http_post = orig
+        self.assertIs(seen[0]["allow_insecure"], False)

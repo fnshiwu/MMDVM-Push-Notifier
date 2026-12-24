@@ -37,7 +37,7 @@ from config import ConfigManager
 # =========================
 # Global Constants | 全局常量
 # =========================
-VERSION = "v3.6.10"
+VERSION = "v3.9.11"
 CONFIG_FILE = os.environ.get("MMDVM_PUSH_CONFIG", "/etc/mmdvm_push.json")
 LOCAL_ID_FILE = "/usr/local/etc/nextionUsers.csv"
 
@@ -480,11 +480,19 @@ class MMDVMMonitor:
             alert_res = self.alerts.check_temp_alert(conf)
             if alert_res:
                 title, body = alert_res
-                PushService.send(conf, title, body, is_voice=False)
-                logger.info("Temperature alert pushed")
+                future = PushService.send(conf, title, body, is_voice=False)
+                if future is None:
+                    self.alerts.rearm()
+                else:
+                    future.add_done_callback(self._on_temp_push_done)
+                    logger.info("Temperature alert queued")
         except Exception as e:
             logger.error("Temperature alert error: %s", e)
         self._last_temp_check = now_ts
+
+    def _on_temp_push_done(self, future):
+        if future.exception() is not None or not future.result():
+            self.alerts.rearm()
 
     def _tail_log(self, log_file: str, from_start: bool = False):
         try:
@@ -811,6 +819,7 @@ def main() -> int:
 
     monitor = MMDVMMonitor()
     monitor.run()
+    PushService.shutdown()  # explicit: bounded drain before interpreter exit
 
     logger.info("MMDVM-Push-Notifier stopped")
     return 0

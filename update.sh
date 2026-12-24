@@ -59,6 +59,10 @@ trap 'exit 143' TERM
 
 cd "$INSTALL_DIR" || { err "无法进入 $INSTALL_DIR"; exit 1; }
 
+# Root must own the tree before git runs here as root (old installs: mmdvm-push)
+# 以 root 运行 git 之前先收回属主（旧版本属主为服务账号）
+chown -R root:root "$INSTALL_DIR" && chmod -R go-w "$INSTALL_DIR" || { err "无法修正安装目录属主"; exit 1; }
+
 # =========================
 # 2) Backup current code | 备份当前代码
 # =========================
@@ -77,7 +81,7 @@ IS_GIT=0
 if [ -d .git ]; then
     IS_GIT=1
     git config --global --add safe.directory "$INSTALL_DIR" 2>/dev/null
-    PREV_SHA=$(git rev-parse HEAD 2>/dev/null)
+    PREV_SHA="${MMDVM_PUSH_PREV_SHA:-$(git rev-parse HEAD 2>/dev/null)}"
     # Ensure origin points at the domestic Gitee mirror so updates do not get
     # stuck on a slow/unreachable GitHub. A pre-existing remote is rewritten
     # only when it still targets GitHub; a user override via MMDVM_PUSH_REMOTE
@@ -98,11 +102,34 @@ if [ -d .git ]; then
         warn "工作区有本地改动，将被 git reset 丢弃（备份在 $BACKUP_DIR）"
     fi
     echo "正在拉取 origin/$BRANCH ..."
-    if git fetch --all --prune 2>/dev/null && git reset --hard "origin/$BRANCH" 2>/dev/null; then
+    if ! git fetch --all --prune 2>/dev/null; then
+        err "git 拉取失败（请检查网络 / DNS / 代理），旧代码保持不动"
+        exit 1
+    fi
+    # Optional: when a trusted public key is installed, only signed commits are accepted
+    # 可选：放置受信公钥后，只接受签名通过的提交
+    SIGNERS="/etc/mmdvm_push_signers.asc"
+    if [ -f "$SIGNERS" ]; then
+        GPG_TMP=$(mktemp -d)
+        if GNUPGHOME="$GPG_TMP" gpg --batch --quiet --import "$SIGNERS" \
+            && GNUPGHOME="$GPG_TMP" git verify-commit "origin/$BRANCH"; then
+            rm -rf "$GPG_TMP"
+            ok "签名校验通过"
+        else
+            rm -rf "$GPG_TMP"
+            err "origin/$BRANCH 签名校验失败，拒绝更新"
+            exit 1
+        fi
+    fi
+    if git reset --hard "origin/$BRANCH" 2>/dev/null; then
         ok "已同步到 $(git rev-parse --short HEAD)（原版本 ${PREV_SHA:0:7}）"
     else
-        err "git 同步失败（请检查网络 / DNS / 代理），旧代码保持不动"
+        err "git 同步失败，旧代码保持不动"
         exit 1
+    fi
+    # Continue with the new updater so its fixes apply now | 用新版脚本继续执行
+    if [ -z "${MMDVM_PUSH_REEXEC:-}" ] && ! git diff --quiet "$PREV_SHA" HEAD -- update.sh; then
+        MMDVM_PUSH_REEXEC=1 MMDVM_PUSH_PREV_SHA="$PREV_SHA" exec bash "$INSTALL_DIR/update.sh"
     fi
 else
     warn "当前目录不是 git 仓库，跳过代码同步（仅刷新权限与服务）"
@@ -154,9 +181,10 @@ if [ -n "$MISSING" ]; then
     exit 1
 fi
 
+COMPILE_ERR=$(mktemp)
 for f in ./*.py; do
-    if ! python3 -m py_compile "$f" 2>/tmp/mmdvm_compile.err; then
-        cat /tmp/mmdvm_compile.err
+    if ! python3 -m py_compile "$f" 2>"$COMPILE_ERR"; then
+        cat "$COMPILE_ERR"
         rollback "$f 语法错误"
         exit 1
     fi
@@ -189,7 +217,7 @@ for grp in pi-star adm; do
     fi
 done
 
-if chown -R mmdvm-push:mmdvm-push "$INSTALL_DIR"; then
+if chown -R root:root "$INSTALL_DIR" && chmod -R go-w "$INSTALL_DIR"; then
     ok "安装目录属主已修正"
 else
     warn "安装目录属主修正失败"

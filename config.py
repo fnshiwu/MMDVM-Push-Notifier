@@ -10,7 +10,7 @@ from copy import deepcopy
 
 # Global constants | 全局常量
 PUSH_RETRY = 2  # Number of push retries | 推送重试次数
-PUSH_MAX_QUEUE = 64  # Max queued notifications before dropping | 队列上限，超出即丢弃
+PUSH_MAX_QUEUE = 16  # Max queued notifications before dropping | 队列上限，超出即丢弃
 PUSH_TIME_BUDGET = 25.0  # Hard wall-clock budget per channel (seconds) | 单渠道总耗时上限
 
 CONFIG_PATH = os.environ.get("MMDVM_PUSH_CONFIG", "/etc/mmdvm_push.json")

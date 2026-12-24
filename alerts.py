@@ -39,6 +39,10 @@ class AlertManager:
         """True when the next threshold crossing will fire | 下次越限是否会触发"""
         return self._armed
 
+    def rearm(self):
+        """Delivery failed: alert again on the next check | 发送失败则下次重报"""
+        self._armed = True
+
     def check_temp_alert(self, conf: Dict) -> Optional[Tuple[str, str]]:
         """
         Check if temperature alert should be triggered immediately.

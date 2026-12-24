@@ -100,7 +100,8 @@ for grp in pi-star adm; do
     fi
 done
 
-chown -R mmdvm-push:mmdvm-push "$INSTALL_DIR" || warn "安装目录属主修正失败"
+# 代码归 root：update.sh 以 root 执行，服务账号不得改写
+chown -R root:root "$INSTALL_DIR" || warn "安装目录属主修正失败"
 chmod -R 755 "$INSTALL_DIR" || warn "安装目录权限修正失败"
 
 # =========================
@@ -122,10 +123,11 @@ ok "文件完整"
 # 4) Python syntax check | 语法检查（提前暴露问题）
 # =========================
 echo "4. 检查 Python 语法..."
+COMPILE_ERR=$(mktemp)
 for f in *.py; do
-    if ! python3 -m py_compile "$f" 2>/tmp/mmdvm_compile.err; then
+    if ! python3 -m py_compile "$f" 2>"$COMPILE_ERR"; then
         err "$f 语法错误:"
-        cat /tmp/mmdvm_compile.err
+        cat "$COMPILE_ERR"
         exit 1
     fi
 done
@@ -199,7 +201,6 @@ else
         ok "已链接 $root/admin/push_admin.php"
     done
 fi
-chown www-data:www-data "$INSTALL_DIR/push_admin.php" 2>/dev/null
 chmod 644 "$INSTALL_DIR/push_admin.php"
 
 # Add a menu entry without breaking the dashboard | 谨慎注入导航链接

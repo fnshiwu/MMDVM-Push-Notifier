@@ -15,7 +15,7 @@ WorkingDirectory=/home/pi-star/MMDVM-Push-Notifier
 ExecStart=/usr/bin/python3 -u /home/pi-star/MMDVM-Push-Notifier/mmdvm_push.py
 Restart=always
 RestartSec=10
-TimeoutStopSec=20
+TimeoutStopSec=35
 # Journal output (Bookworm / systemd 252+)
 StandardOutput=journal
 StandardError=journal
