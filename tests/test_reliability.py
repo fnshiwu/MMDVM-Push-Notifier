@@ -217,3 +217,11 @@ class UpdateSourceTest(unittest.TestCase):
         gt = "https://gitee.com/fnshiwu/MMDVM-Push-Notifier.git"
         self.assertEqual(self.result_origin(gh, override=gt), gt)
         self.assertEqual(self.result_origin(gt, override=gh), gh)
+
+    def test_readme_documents_both_install_sources(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, "README.md"), encoding="utf-8") as fh:
+            readme = fh.read()
+        for url in ("https://github.com/fnshiwu/MMDVM-Push-Notifier.git",
+                    "https://gitee.com/fnshiwu/MMDVM-Push-Notifier.git"):
+            self.assertGreaterEqual(readme.count("git clone " + url), 2)

@@ -94,10 +94,24 @@ MMDVM-Push-Notifier/
 
 ## 🚀 安装方法
 
+按你选择的平台安装；**更新源会沿用安装时的 `origin`**，GitHub 版从 GitHub 更新、Gitee 版从 Gitee 更新，两者互不混用。
+
+**Gitee 版（国内推荐）**
+
 ```bash
 rpi-rw
 cd /home/pi-star
 git clone https://gitee.com/fnshiwu/MMDVM-Push-Notifier.git
+cd MMDVM-Push-Notifier
+sudo bash install.sh
+```
+
+**GitHub 版**
+
+```bash
+rpi-rw
+cd /home/pi-star
+git clone https://github.com/fnshiwu/MMDVM-Push-Notifier.git
 cd MMDVM-Push-Notifier
 sudo bash install.sh
 ```
@@ -297,10 +311,24 @@ MMDVM-Push-Notifier/
 
 ## 🚀 Installation
 
+Choose the platform you want to install from; **the updater keeps the `origin` used at install time**, so GitHub installs update from GitHub and Gitee installs update from Gitee — the two are never mixed.
+
+**Gitee (recommended in mainland China)**
+
 ```bash
 rpi-rw
 cd /home/pi-star
 git clone https://gitee.com/fnshiwu/MMDVM-Push-Notifier.git
+cd MMDVM-Push-Notifier
+sudo bash install.sh
+```
+
+**GitHub**
+
+```bash
+rpi-rw
+cd /home/pi-star
+git clone https://github.com/fnshiwu/MMDVM-Push-Notifier.git
 cd MMDVM-Push-Notifier
 sudo bash install.sh
 ```
