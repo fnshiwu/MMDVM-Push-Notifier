@@ -1,6 +1,7 @@
 """Regression tests: tail boundaries, channel isolation, retry, parse misses."""
 import io
 import os
+import subprocess
 import tempfile
 import threading
 import time
@@ -163,3 +164,56 @@ class PanelExposureTest(unittest.TestCase):
         self.assertNotIn('"$root/push_admin.php"', self.read("install.sh"))
         self.assertIn("rm -f \"$link\"", self.read("update.sh"))
         self.assertIn("'/admin/') !== 0", self.read("push_admin.php"))
+
+
+class UpdateSourceTest(unittest.TestCase):
+    """GitHub installs update from GitHub, Gitee installs from Gitee."""
+
+    def setUp(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, "update.sh"), encoding="utf-8") as fh:
+            self.script = fh.read()
+        start = self.script.index("    CUR_ORIGIN=")
+        end = self.script.index('    if [ -n "$(git status --porcelain', start)
+        self.snippet = self.script[start:end]
+
+    def result_origin(self, initial=None, override=None):
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.check_call(["git", "init", "-q"], cwd=d)
+            if initial:
+                subprocess.check_call(["git", "remote", "add", "origin", initial], cwd=d)
+            env = dict(os.environ)
+            env.pop("MMDVM_PUSH_REMOTE", None)
+            if override:
+                env["MMDVM_PUSH_REMOTE"] = override
+            bash = (
+                'ok() { :; }; warn() { :; }; '
+                'DEFAULT_REMOTE="${MMDVM_PUSH_REMOTE:-'
+                'https://gitee.com/fnshiwu/MMDVM-Push-Notifier.git}"\n'
+                + self.snippet
+                + '\ngit config --get remote.origin.url\n'
+            )
+            out = subprocess.check_output(["bash", "-c", bash], cwd=d, env=env, text=True)
+            return out.strip().splitlines()[-1]
+
+    def test_no_automatic_github_to_gitee_rewrite(self):
+        self.assertNotIn('grep -qi \'github\\.com\'', self.script)
+        self.assertNotIn('已把更新源从 GitHub 切换到 Gitee', self.script)
+
+    def test_github_install_stays_on_github(self):
+        url = "https://github.com/fnshiwu/MMDVM-Push-Notifier.git"
+        self.assertEqual(self.result_origin(url), url)
+
+    def test_gitee_install_stays_on_gitee(self):
+        url = "https://gitee.com/fnshiwu/MMDVM-Push-Notifier.git"
+        self.assertEqual(self.result_origin(url), url)
+
+    def test_missing_origin_gets_default(self):
+        self.assertEqual(self.result_origin(),
+                         "https://gitee.com/fnshiwu/MMDVM-Push-Notifier.git")
+
+    def test_explicit_remote_override_wins(self):
+        gh = "https://github.com/fnshiwu/MMDVM-Push-Notifier.git"
+        gt = "https://gitee.com/fnshiwu/MMDVM-Push-Notifier.git"
+        self.assertEqual(self.result_origin(gh, override=gt), gt)
+        self.assertEqual(self.result_origin(gt, override=gh), gh)
