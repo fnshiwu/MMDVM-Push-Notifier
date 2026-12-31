@@ -5,6 +5,13 @@
  * 兼容 Pi-Star 4.2.x / 4.3.x，PHP 8.1 - 8.4 无弃用告警
  */
 
+// Only /admin/ is password protected by Pi-Star; refuse any other URL.
+// Pi-Star 只对 /admin/ 做密码保护，其他地址一律拒绝。
+if (strpos((string)($_SERVER['SCRIPT_NAME'] ?? ''), '/admin/') !== 0) {
+    http_response_code(403);
+    exit('403 Forbidden: use /admin/push_admin.php');
+}
+
 // =========================
 // Session hardening | 会话加固
 // =========================

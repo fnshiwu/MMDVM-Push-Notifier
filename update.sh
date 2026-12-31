@@ -171,6 +171,11 @@ rollback() {
 # =========================
 # 4) Integrity + syntax | 完整性与语法检查
 # =========================
+# Old versions linked the panel outside /admin/, where no password applies
+# 旧版本在 /admin/ 之外建过链接，那里没有密码保护
+for link in /var/www/dashboard/push_admin.php /var/www/html/push_admin.php /var/www/push_admin.php; do
+    [ -L "$link" ] && rm -f "$link"
+done
 REQ_FILES="mmdvm_push.py parser.py filters.py notify_fmt.py identity.py hardware.py notifier.py config.py alerts.py push_admin.php mmdvm_push.service"
 MISSING=""
 for f in $REQ_FILES; do

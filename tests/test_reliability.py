@@ -151,3 +151,15 @@ class AuditTest(unittest.TestCase):
         finally:
             PushService._http_post = orig
         self.assertIs(seen[0]["allow_insecure"], False)
+
+
+class PanelExposureTest(unittest.TestCase):
+    def read(self, name):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, name), encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_no_link_outside_admin_and_panel_refuses_other_urls(self):
+        self.assertNotIn('"$root/push_admin.php"', self.read("install.sh"))
+        self.assertIn("rm -f \"$link\"", self.read("update.sh"))
+        self.assertIn("'/admin/') !== 0", self.read("push_admin.php"))

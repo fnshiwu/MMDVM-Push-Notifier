@@ -197,10 +197,14 @@ else
     for root in $WEB_ROOTS; do
         mkdir -p "$root/admin" 2>/dev/null
         ln -sf "$INSTALL_DIR/push_admin.php" "$root/admin/push_admin.php"
-        ln -sf "$INSTALL_DIR/push_admin.php" "$root/push_admin.php" 2>/dev/null
         ok "已链接 $root/admin/push_admin.php"
     done
 fi
+# Old versions linked the panel outside /admin/, where no password applies
+# 旧版本在 /admin/ 之外建过链接，那里没有密码保护
+for link in /var/www/dashboard/push_admin.php /var/www/html/push_admin.php /var/www/push_admin.php; do
+    [ -L "$link" ] && rm -f "$link"
+done
 chmod 644 "$INSTALL_DIR/push_admin.php"
 
 # Add a menu entry without breaking the dashboard | 谨慎注入导航链接
