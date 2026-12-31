@@ -177,7 +177,7 @@ class UpdateSourceTest(unittest.TestCase):
         end = self.script.index('    if [ -n "$(git status --porcelain', start)
         self.snippet = self.script[start:end]
 
-    def result_origin(self, initial=None, override=None):
+    def run_origin(self, initial=None, override=None):
         with tempfile.TemporaryDirectory() as d:
             subprocess.check_call(["git", "init", "-q"], cwd=d)
             if initial:
@@ -187,18 +187,27 @@ class UpdateSourceTest(unittest.TestCase):
             if override:
                 env["MMDVM_PUSH_REMOTE"] = override
             bash = (
-                'ok() { :; }; warn() { :; }; '
-                'DEFAULT_REMOTE="${MMDVM_PUSH_REMOTE:-'
-                'https://gitee.com/fnshiwu/MMDVM-Push-Notifier.git}"\n'
+                'ok() { :; }; warn() { :; }; err() { echo "$@" >&2; }; '
                 + self.snippet
                 + '\ngit config --get remote.origin.url\n'
             )
-            out = subprocess.check_output(["bash", "-c", bash], cwd=d, env=env, text=True)
-            return out.strip().splitlines()[-1]
+            p = subprocess.run(["bash", "-c", bash], cwd=d, env=env,
+                               text=True, capture_output=True)
+            return p.returncode, p.stdout, p.stderr
 
-    def test_no_automatic_github_to_gitee_rewrite(self):
-        self.assertNotIn('grep -qi \'github\\.com\'', self.script)
-        self.assertNotIn('已把更新源从 GitHub 切换到 Gitee', self.script)
+    def result_origin(self, initial=None, override=None):
+        _, out, _ = self.run_origin(initial, override)
+        lines = [l for l in out.strip().splitlines() if l]
+        return lines[-1] if lines else ""
+
+    def test_no_platform_url_hardcoded_in_updater(self):
+        self.assertNotIn("github.com", self.script)
+        self.assertNotIn("gitee.com", self.script)
+        self.assertNotIn("已把更新源从 GitHub 切换到 Gitee", self.script)
+
+    def test_fetch_only_origin(self):
+        self.assertIn("git fetch origin --prune", self.script)
+        self.assertNotIn("git fetch --all", self.script)
 
     def test_github_install_stays_on_github(self):
         url = "https://github.com/fnshiwu/MMDVM-Push-Notifier.git"
@@ -208,9 +217,11 @@ class UpdateSourceTest(unittest.TestCase):
         url = "https://gitee.com/fnshiwu/MMDVM-Push-Notifier.git"
         self.assertEqual(self.result_origin(url), url)
 
-    def test_missing_origin_gets_default(self):
-        self.assertEqual(self.result_origin(),
-                         "https://gitee.com/fnshiwu/MMDVM-Push-Notifier.git")
+    def test_missing_origin_is_not_assumed(self):
+        code, _, err = self.run_origin()
+        self.assertNotEqual(code, 0)
+        self.assertIn("origin", err)
+        self.assertEqual(self.result_origin(), "")
 
     def test_explicit_remote_override_wins(self):
         gh = "https://github.com/fnshiwu/MMDVM-Push-Notifier.git"
@@ -218,10 +229,15 @@ class UpdateSourceTest(unittest.TestCase):
         self.assertEqual(self.result_origin(gh, override=gt), gt)
         self.assertEqual(self.result_origin(gt, override=gh), gh)
 
-    def test_readme_documents_both_install_sources(self):
+    def test_docs_and_unit_list_both_platforms(self):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         with open(os.path.join(root, "README.md"), encoding="utf-8") as fh:
             readme = fh.read()
-        for url in ("https://github.com/fnshiwu/MMDVM-Push-Notifier.git",
-                    "https://gitee.com/fnshiwu/MMDVM-Push-Notifier.git"):
-            self.assertGreaterEqual(readme.count("git clone " + url), 2)
+        with open(os.path.join(root, "mmdvm_push.service"), encoding="utf-8") as fh:
+            unit = fh.read()
+        for url in ("https://github.com/fnshiwu/MMDVM-Push-Notifier",
+                    "https://gitee.com/fnshiwu/MMDVM-Push-Notifier"):
+            self.assertIn(url, unit)
+            self.assertGreaterEqual(readme.count("git clone " + url + ".git"), 2)
+        self.assertIn('alt="gitee star"', readme)
+        self.assertIn('alt="github star"', readme)

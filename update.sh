@@ -11,11 +11,10 @@ err()  { echo "${RED}✗${NC} $*"; }
 
 INSTALL_DIR="/home/pi-star/MMDVM-Push-Notifier"
 # 更新源沿用安装时的 origin（GitHub 版走 GitHub、Gitee 版走 Gitee，互不混用）；
-# 仅当仓库没有 origin 时使用默认源，或由 MMDVM_PUSH_REMOTE 显式覆盖。
+# 不预设任何平台默认源，仅在显式设置 MMDVM_PUSH_REMOTE 时才覆盖。
 # Update source keeps the origin used at install time (GitHub installs stay on
-# GitHub, Gitee installs stay on Gitee); default only when origin is missing,
-# or override explicitly with MMDVM_PUSH_REMOTE.
-DEFAULT_REMOTE="${MMDVM_PUSH_REMOTE:-https://gitee.com/fnshiwu/MMDVM-Push-Notifier.git}"
+# GitHub, Gitee installs stay on Gitee); no platform default is assumed, only
+# an explicit MMDVM_PUSH_REMOTE override changes it.
 BRANCH="${MMDVM_PUSH_BRANCH:-main}"
 BACKUP_DIR="/home/pi-star/mmdvm-push-backup-$(date +%Y%m%d-%H%M%S)"
 CONFIG_FILE="/etc/mmdvm_push.json"
@@ -86,9 +85,9 @@ if [ -d .git ]; then
     git config --global --add safe.directory "$INSTALL_DIR" 2>/dev/null
     PREV_SHA="${MMDVM_PUSH_PREV_SHA:-$(git rev-parse HEAD 2>/dev/null)}"
     # Keep each install on its own update source: never rewrite GitHub to Gitee
-    # or vice versa. An explicit MMDVM_PUSH_REMOTE override still wins.
-    # 各自沿用安装时的更新源，不把 GitHub 与 Gitee 混用；仅显式设置
-    # MMDVM_PUSH_REMOTE 时才覆盖，仓库没有 origin 时添加默认源。
+    # or vice versa, and never assume a default platform when origin is missing.
+    # 各自沿用安装时的更新源，不把 GitHub 与 Gitee 混用；无 origin 时不擅自
+    # 指定任何平台，仅显式设置 MMDVM_PUSH_REMOTE 时才覆盖。
     CUR_ORIGIN=$(git config --get remote.origin.url 2>/dev/null || true)
     if [ -n "$MMDVM_PUSH_REMOTE" ]; then
         if [ -z "$CUR_ORIGIN" ]; then
@@ -97,7 +96,8 @@ if [ -d .git ]; then
             git remote set-url origin "$MMDVM_PUSH_REMOTE" 2>/dev/null || warn "覆盖更新源失败，将继续使用原地址"
         fi
     elif [ -z "$CUR_ORIGIN" ]; then
-        git remote add origin "$DEFAULT_REMOTE" 2>/dev/null || warn "无法添加 origin，将继续使用现有远端"
+        err "仓库没有设置 origin 更新源，请重新 git clone 或显式设置 MMDVM_PUSH_REMOTE"
+        exit 1
     else
         ok "更新源沿用安装时的 origin（不切换 GitHub/Gitee）"
     fi
@@ -105,7 +105,7 @@ if [ -d .git ]; then
         warn "工作区有本地改动，将被 git reset 丢弃（备份在 $BACKUP_DIR）"
     fi
     echo "正在拉取 origin/$BRANCH ..."
-    if ! git fetch --all --prune 2>/dev/null; then
+    if ! git fetch origin --prune 2>/dev/null; then
         err "git 拉取失败（请检查网络 / DNS / 代理），旧代码保持不动"
         exit 1
     fi

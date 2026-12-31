@@ -7,6 +7,7 @@
 
 <p align="center">
   <a href="https://gitee.com/fnshiwu/MMDVM-Push-Notifier"><img src="https://gitee.com/fnshiwu/MMDVM-Push-Notifier/badge/star.svg" alt="gitee star"></a>
+  <a href="https://github.com/fnshiwu/MMDVM-Push-Notifier"><img src="https://img.shields.io/github/stars/fnshiwu/MMDVM-Push-Notifier?style=flat-square" alt="github star"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.9--3.13-blue.svg?style=flat-square" alt="python"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg?style=flat-square" alt="license"></a>
 </p>
