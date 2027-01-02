@@ -11,7 +11,9 @@ INSTALL_DIR="/home/pi-star/MMDVM-Push-Notifier"
 # GitHub, Gitee installs stay on Gitee); no platform default is assumed, only
 # an explicit MMDVM_PUSH_REMOTE override changes it.
 BRANCH="${MMDVM_PUSH_BRANCH:-main}"
-BACKUP_DIR="/home/pi-star/mmdvm-push-backup-$(date +%Y%m%d-%H%M%S)"
+BACKUP_ROOT="/home/pi-star"
+BACKUP_KEEP=2
+BACKUP_DIR="${MMDVM_PUSH_BACKUP_DIR:-}"  # set only when code is about to change
 CONFIG_FILE="/etc/mmdvm_push.json"
 SUDO_D="/etc/sudoers.d/mmdvm-push-web"
 SERVICE="mmdvm_push.service"
@@ -37,14 +39,45 @@ cd "$INSTALL_DIR" || { err "无法进入 $INSTALL_DIR"; exit 1; }
 chown -R root:root "$INSTALL_DIR" && chmod -R go-w "$INSTALL_DIR" || { err "无法修正安装目录属主"; exit 1; }
 
 # =========================
-# 2) Backup current code | 备份当前代码
+# 2) Backup helpers | 备份函数
 # =========================
-mkdir -p "$BACKUP_DIR" || { err "无法创建备份目录 $BACKUP_DIR"; exit 1; }
-if cp -f ./*.py ./*.sh ./*.php ./*.service "$BACKUP_DIR"/ 2>/dev/null; then
-    ok "旧版本已备份到 $BACKUP_DIR"
-else
-    warn "部分文件备份失败，继续（git 回滚仍可用）"
-fi
+# Called only right before code is replaced, so a failed fetch leaves nothing
+# behind. An identical backup of the same commit is reused.
+# 仅在即将覆盖代码时备份（拉取失败不产生备份）；同一版本内容相同则复用。
+backup_code() {
+    local sha="$1" dir f same
+    for dir in "$BACKUP_ROOT"/mmdvm-push-backup-*-"$sha"; do
+        [ -d "$dir" ] || continue
+        same=1
+        for f in ./*.py ./*.sh ./*.php ./*.service; do
+            [ -f "$f" ] || continue
+            cmp -s "$f" "$dir/${f#./}" || { same=0; break; }
+        done
+        if [ "$same" -eq 1 ]; then
+            BACKUP_DIR="$dir"
+            ok "沿用已有备份 $BACKUP_DIR"
+            return 0
+        fi
+    done
+    BACKUP_DIR="$BACKUP_ROOT/mmdvm-push-backup-$(date +%Y%m%d-%H%M%S)-$sha"
+    mkdir -p "$BACKUP_DIR" || { err "无法创建备份目录 $BACKUP_DIR"; exit 1; }
+    if cp -f ./*.py ./*.sh ./*.php ./*.service "$BACKUP_DIR"/ 2>/dev/null; then
+        ok "旧版本已备份到 $BACKUP_DIR"
+    else
+        warn "部分文件备份失败，继续（git 回滚仍可用）"
+    fi
+}
+
+# Keep the newest BACKUP_KEEP (names sort by timestamp) | 只保留最近几份
+prune_backups() {
+    local dirs=() i
+    for i in "$BACKUP_ROOT"/mmdvm-push-backup-[0-9]*; do
+        [ -d "$i" ] && dirs+=("$i")
+    done
+    for ((i = 0; i < ${#dirs[@]} - BACKUP_KEEP; i++)); do
+        rm -rf -- "${dirs[$i]}"
+    done
+}
 
 # =========================
 # 3) Git sync | 同步代码
@@ -72,8 +105,10 @@ if [ -d .git ]; then
     else
         ok "更新源沿用安装时的 origin（不切换 GitHub/Gitee）"
     fi
-    if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
-        warn "工作区有本地改动，将被 git reset 丢弃（备份在 $BACKUP_DIR）"
+    DIRTY=""
+    git config core.fileMode false 2>/dev/null  # chmod +x is not a local change
+    if [ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]; then
+        DIRTY=1
     fi
     echo "正在拉取 origin/$BRANCH ..."
     if ! git fetch origin --prune 2>/dev/null; then
@@ -95,6 +130,12 @@ if [ -d .git ]; then
             exit 1
         fi
     fi
+    if [ -n "$DIRTY" ] || [ "$(git rev-parse HEAD)" != "$(git rev-parse "origin/$BRANCH")" ]; then
+        backup_code "$(git rev-parse --short=7 HEAD)"
+        [ -n "$DIRTY" ] && warn "工作区有本地改动，将被 git reset 丢弃（备份在 $BACKUP_DIR）"
+    else
+        ok "已是最新版本，无需备份"
+    fi
     if git reset --hard "origin/$BRANCH" 2>/dev/null; then
         ok "已同步到 $(git rev-parse --short HEAD)（原版本 ${PREV_SHA:0:7}）"
     else
@@ -103,7 +144,7 @@ if [ -d .git ]; then
     fi
     # Continue with the new updater so its fixes apply now | 用新版脚本继续执行
     if [ -z "${MMDVM_PUSH_REEXEC:-}" ] && ! git diff --quiet "$PREV_SHA" HEAD -- update.sh lib.sh; then
-        MMDVM_PUSH_REEXEC=1 MMDVM_PUSH_PREV_SHA="$PREV_SHA" exec bash "$INSTALL_DIR/update.sh"
+        MMDVM_PUSH_REEXEC=1 MMDVM_PUSH_PREV_SHA="$PREV_SHA" MMDVM_PUSH_BACKUP_DIR="$BACKUP_DIR" exec bash "$INSTALL_DIR/update.sh"
     fi
 else
     warn "当前目录不是 git 仓库，跳过代码同步（仅刷新权限与服务）"
@@ -114,6 +155,7 @@ fi
 # =========================
 ROLLED_BACK=0
 restore_from_backup() {
+    [ -n "$BACKUP_DIR" ] || { warn "本次未改动代码，无需从备份恢复"; return; }
     cp -f "$BACKUP_DIR"/*.py "$INSTALL_DIR"/ 2>/dev/null
     cp -f "$BACKUP_DIR"/*.sh "$INSTALL_DIR"/ 2>/dev/null
     cp -f "$BACKUP_DIR"/*.php "$INSTALL_DIR"/ 2>/dev/null
@@ -230,6 +272,7 @@ sleep 2
 ACTUAL_VER=$(python3 "$INSTALL_DIR/mmdvm_push.py" --version 2>/dev/null || echo "unknown")
 if systemctl is-active --quiet "$SERVICE"; then
     ok "服务运行中 ($ACTUAL_VER)"
+    prune_backups  # only after a good update | 更新成功后才清理旧备份
 else
     err "服务未运行，最近 20 行日志："
     journalctl -u "$SERVICE" -n 20 --no-pager 2>/dev/null
