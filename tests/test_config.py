@@ -43,7 +43,7 @@ class TestConfig(unittest.TestCase):
 
     def test_defaults_when_empty(self):
         conf = ConfigManager._validate_config({})
-        self.assertEqual(conf["min_duration"], 4.0)
+        self.assertEqual(conf["min_duration"], 5.0)
         self.assertEqual(conf["temp_interval"], 1800)
         self.assertFalse(conf["quiet_mode"]["enabled"])
 
@@ -58,7 +58,7 @@ class TestConfig(unittest.TestCase):
             "my_callsign": " ba4smq-1 ",
         })
         self.assertEqual(conf["temp_interval"], 1800)
-        self.assertEqual(conf["min_duration"], 4.0)
+        self.assertEqual(conf["min_duration"], 5.0)
         self.assertEqual(conf["dedup_window"], 3.0)
         self.assertEqual(conf["fs_webhook"], "")
         self.assertEqual(conf["my_callsign"], "BA4SMQ-1")

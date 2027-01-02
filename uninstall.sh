@@ -34,14 +34,10 @@ sudo systemctl daemon-reload
 
 # 3) Remove files | 删除文件
 echo "3. Removing files..."
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 INSTALL_DIR="/home/pi-star/MMDVM-Push-Notifier"
 ADMIN_LINK="/var/www/dashboard/admin/push_admin.php"
 CONFIG_FILE="/etc/mmdvm_push.json"
-
-if [ -d "$INSTALL_DIR" ]; then
-    sudo rm -rf "$INSTALL_DIR"
-    echo "   - Removed $INSTALL_DIR"
-fi
 
 if [ -L "$ADMIN_LINK" ] || [ -f "$ADMIN_LINK" ]; then
     sudo rm -f "$ADMIN_LINK"
@@ -61,25 +57,18 @@ for idx in /var/www/dashboard/index.php /var/www/html/index.php /var/www/index.p
     elif [ -f "$idx" ]; then
         # No backup: remove only our injected lines, never a whole HTML block.
         # 无备份：只删我们注入的行，不整块删除 HTML。
-        sudo python3 - "$idx" <<'PY' 2>/dev/null || true
-import io, sys
-path = sys.argv[1]
-link = '<a href="/admin/push_admin.php" style="color: #ffffff;">\u63a8\u9001\u8bbe\u7f6e</a> | '
-try:
-    src = io.open(path, encoding='utf-8', errors='ignore').read()
-except OSError:
-    sys.exit(0)
-src = ''.join(l for l in src.splitlines(True)
-              if not (l.lstrip().startswith('echo ') and 'push_admin.php' in l))
-src = src.replace(link, '')
-io.open(path, 'w', encoding='utf-8').write(src)
-PY
+        sudo python3 -B "$SCRIPT_DIR/nav_link.py" remove "$idx" 2>/dev/null || true
     fi
     sudo chown www-data:www-data "$idx" 2>/dev/null || true
     sudo chmod 644 "$idx" 2>/dev/null || true
 done
 # Remove backups only after every candidate has been processed | 全部处理后再删备份
 sudo find /var/www -type f -name "*.bak_pushnav" -delete 2>/dev/null
+
+if [ -d "$INSTALL_DIR" ]; then
+    sudo rm -rf "$INSTALL_DIR"
+    echo "   - Removed $INSTALL_DIR"
+fi
 
 # 4) Remove config (optional) | 删除配置（可选）
 read -p "Remove configuration file? (y/n) / 删除配置文件吗？(y/n): " del_conf

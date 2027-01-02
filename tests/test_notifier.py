@@ -111,28 +111,19 @@ class TestTlsPolicy(unittest.TestCase):
             raise urllib.error.URLError(exc)
 
         notifier.urllib.request.urlopen = _raise_cert
-        self._orig_uses = PushService._insecure_uses
 
     def tearDown(self):
         notifier.urllib.request.urlopen = self._orig_open
-        PushService._insecure_uses = self._orig_uses
 
     def test_wrapped_cert_error_is_detected_as_tls(self):
         state, _body = PushService._attempt("https://example.org/x", b"", False, None)
         self.assertEqual(state, "tls")
 
-    def test_no_downgrade_when_disabled(self):
-        ok, _ = PushService._http_post("https://api.telegram.org/botX/sendMessage",
-                                       data=b"", allow_insecure=False)
+    def test_cert_error_is_never_retried_unverified(self):
+        ok, _ = PushService._http_post("https://www.pushplus.plus/send", data=b"")
         self.assertFalse(ok)
         self.assertEqual(len(self.calls), 1, "must not retry with an unverified context")
-
-    def test_downgrade_counts_and_retries_when_allowed(self):
-        before = PushService._insecure_uses
-        ok, _ = PushService._http_post("https://www.pushplus.plus/send", data=b"", retries=0)
-        self.assertFalse(ok)
-        self.assertEqual(len(self.calls), 2, "verified attempt + one insecure retry")
-        self.assertEqual(PushService._insecure_uses, before + 1)
+        self.assertEqual(self.calls[0].verify_mode, notifier.ssl.CERT_REQUIRED)
 
 
 class TestClockSkewRecovery(unittest.TestCase):

@@ -82,6 +82,8 @@ MMDVM-Push-Notifier/
 ├── hardware.py          # 系统资源与温度报警（IP、内存，CPU等）
 ├── notifier.py          # 推送服务及重试逻辑（微信、TG、飞书等）
 ├── config.py            # 配置加载与校验（检验现有配置）
+├── nav_link.py          # 仪表盘导航链接注入/移除
+├── lib.sh               # 安装与更新脚本公共函数
 ├── filters.py           # 过滤策略（白/黑名单、静音时段、重复抑制等）
 ├── notify_fmt.py        # 推送文案格式化（中英文/i18n）
 ├── push_admin.php       # Web 管理面板（含健康状态只读面板）
@@ -220,7 +222,7 @@ sudo bash uninstall.sh
 * Hot-reload configuration design
 * 日志轮转/截断/inode 变化检测，跨天自动切换
 * 去重按 `(呼号, 目标)` 记录，A-B-A 交替不会再重复推送；投递失败会释放该记录
-* 推送队列有上限（`PUSH_MAX_QUEUE=64`）＋ 单渠道总耗时预算（`PUSH_TIME_BUDGET=25s`），网络长时间中断只丢新通知，不拖垮进程
+* 推送队列有上限（`PUSH_MAX_QUEUE=16`）＋ 单渠道总耗时预算（`PUSH_TIME_BUDGET=25s`），网络长时间中断只丢新通知，不拖垮进程
 * 只读根文件系统友好：运行期只读配置，写入失败自动降级到 `/tmp`
 * Deep integration with Pi-Star filesystem and permission model
 
@@ -299,6 +301,8 @@ MMDVM-Push-Notifier/
 ├── hardware.py          # system resources and temperature alerts (IP, memory, CPU...)
 ├── notifier.py          # push service and retry logic (Telegram, PushPlus, Feishu...)
 ├── config.py            # configuration loading and validation
+├── nav_link.py          # inject/remove the dashboard menu link
+├── lib.sh               # helpers shared by installer and updater
 ├── filters.py           # filtering policies (whitelist/blacklist, quiet hours, dedup...)
 ├── notify_fmt.py        # push message formatting (i18n)
 ├── push_admin.php       # Web admin panel (with read-only health view)
@@ -437,7 +441,7 @@ sudo bash uninstall.sh
 * Hot-reload configuration design
 * Log rotation / truncation / inode change detection, automatic rollover across days
 * Deduplication keyed by `(callsign, target)` so A-B-A alternation does not re-notify; failed delivery releases the entry
-* Bounded push queue (`PUSH_MAX_QUEUE=64`) + per-channel time budget (`PUSH_TIME_BUDGET=25s`): long outages drop new notifications instead of crashing the process
+* Bounded push queue (`PUSH_MAX_QUEUE=16`) + per-channel time budget (`PUSH_TIME_BUDGET=25s`): long outages drop new notifications instead of crashing the process
 * Read-only root filesystem friendly: runtime reads config only, writes fall back to `/tmp`
 * Deep integration with the Pi-Star filesystem and permission model
 

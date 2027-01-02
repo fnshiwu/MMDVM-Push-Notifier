@@ -15,8 +15,26 @@ PUSH_TIME_BUDGET = 25.0  # Hard wall-clock budget per channel (seconds) | 单渠
 
 CONFIG_PATH = os.environ.get("MMDVM_PUSH_CONFIG", "/etc/mmdvm_push.json")
 
-# 默认日志目录候选（Pi-Star 4.2.x / 4.3.x 均为 /var/log/pi-star）
-DEFAULT_LOG_DIR = "/var/log/pi-star"
+# The ONLY place default values live. install.sh, update.sh and the web panel
+# export them through `python3 config.py --print-default [cn|en]`.
+# 默认配置的唯一来源；安装/更新脚本与面板都通过 --print-default 导出。
+DEFAULTS: Dict = {
+    "my_callsign": "",
+    "min_duration": 5.0,
+    "quiet_mode": {"enabled": False, "start": "23:00", "end": "07:00"},
+    "push_fs_enabled": False, "fs_webhook": "", "fs_secret": "",
+    "push_wx_enabled": False, "wx_token": "",
+    "push_tg_enabled": False, "tg_token": "", "tg_chat_id": "",
+    "boot_push_enabled": True,
+    "temp_alert_enabled": True,
+    "temp_threshold": 65.0,
+    "temp_interval": 30,  # Minutes in JSON, seconds in memory | JSON 中为分钟
+    "temp_hysteresis": 3.0,  # Cooling needed to re-arm an alert | 告警复位迟滞
+    "temp_unit": "C",
+    "ignore_list": "", "focus_list": "", "ui_lang": "cn",
+    "log_dir": "",       # Empty = auto detect | 留空为自动探测
+    "dedup_window": 3.0  # Duplicate suppression window in seconds
+}
 
 
 def _num(value, default, lo=None, hi=None):
@@ -99,23 +117,7 @@ class ConfigManager:
         Validate and sanitize configuration
         验证并清洗配置
         """
-        defaults = {
-            "my_callsign": "",
-            "min_duration": 4.0,
-            "quiet_mode": {"enabled": False, "start": "23:00", "end": "07:00"},
-            "push_fs_enabled": False, "fs_webhook": "", "fs_secret": "",
-            "push_wx_enabled": False, "wx_token": "",
-            "push_tg_enabled": False, "tg_token": "", "tg_chat_id": "",
-            "boot_push_enabled": True,
-            "temp_alert_enabled": True,
-            "temp_threshold": 65.0,
-            "temp_interval": 30,  # Minutes in JSON, seconds in memory | JSON 中为分钟
-            "temp_hysteresis": 3.0,  # Cooling needed to re-arm an alert | 告警复位迟滞
-            "temp_unit": "C",
-            "ignore_list": "", "focus_list": "", "ui_lang": "cn",
-            "log_dir": "",       # Empty = auto detect | 留空为自动探测
-            "dedup_window": 3.0  # Duplicate suppression window in seconds
-        }
+        defaults = deepcopy(DEFAULTS)
 
         # Merge with defaults
         conf = dict(defaults)
@@ -215,3 +217,11 @@ class ConfigManager:
                 logging.getLogger(__name__).error("Config file read error: %s", e)
 
             return deepcopy(cls._config)
+
+
+if __name__ == "__main__":
+    import sys
+    if sys.argv[1:2] != ["--print-default"]:
+        sys.exit("usage: config.py --print-default [cn|en]")
+    lang = "en" if sys.argv[2:3] == ["en"] else "cn"
+    print(json.dumps(dict(DEFAULTS, ui_lang=lang), indent=4))

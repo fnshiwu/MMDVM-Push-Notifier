@@ -6,9 +6,8 @@ Design notes / 设计要点
   worker thread for minutes. 每个渠道都有总时间预算，避免线程被长期占用。
 * The submit queue is bounded; when it is full the notification is dropped and
   counted instead of growing memory without limit. 队列有上限，满了就丢弃并计数。
-* TLS downgrade only happens on certificate errors, is logged and counted, and
-  is disabled for channels that carry the credential inside the URL.
-  TLS 降级仅在证书错误时发生、有日志与计数，且对凭据在 URL 中的渠道禁用。
+* TLS certificates are always verified; on a certificate error the notification
+  is dropped, never retried unverified. 始终校验证书，失败即丢弃，绝不降级。
 * Failures are recorded as ``PUSH_FAILED`` log lines so the web panel can show
   them without any IPC. 失败写 PUSH_FAILED 日志行，面板可直接统计。
 """
@@ -31,14 +30,7 @@ from datetime import timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, Dict, Optional, Tuple
 
-# Import constants from config module | 从 config 模块导入常量
-try:
-    from config import PUSH_RETRY, PUSH_MAX_QUEUE, PUSH_TIME_BUDGET
-except ImportError:
-    # Fallback if config module not available | 如果 config 模块不可用则使用默认值
-    PUSH_RETRY = 2
-    PUSH_MAX_QUEUE = 16
-    PUSH_TIME_BUDGET = 25.0
+from config import PUSH_RETRY, PUSH_MAX_QUEUE, PUSH_TIME_BUDGET
 
 REQUEST_TIMEOUT = 10  # Seconds per HTTP request | 单次请求超时
 PUSH_MAX_AGE = 300    # Queued longer than this = stale, not sent | 排队超时即丢弃
@@ -85,13 +77,9 @@ def _safe_url(url: str) -> str:
         return "url"
 
 
-# TLS contexts are expensive to build (loading the system CA store), so build
-# each once and reuse. The insecure context never verifies, so it does not need
-# the CA bundle at all — an unverified context without check_hostname is lighter.
-# TLS 上下文创建成本高（要加载系统 CA 证书），各构建一次复用；不校验的上下文
-# 根本不需要 CA 库，用不加载证书的方式构建更轻量。
+# Building a TLS context loads the system CA store: do it once and reuse.
+# TLS 上下文要加载系统 CA 证书，只构建一次。
 _VERIFIED_CTX = None
-_INSECURE_CTX = None
 
 
 def _verified_context():
@@ -102,14 +90,18 @@ def _verified_context():
     return _VERIFIED_CTX
 
 
-def _insecure_context():
-    """Fallback context without verification | 不校验证书的降级上下文"""
-    global _INSECURE_CTX
-    if _INSECURE_CTX is None:
-        _INSECURE_CTX = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        _INSECURE_CTX.check_hostname = False
-        _INSECURE_CTX.verify_mode = ssl.CERT_NONE
-    return _INSECURE_CTX
+def enabled_channel_names(config: Dict) -> list:
+    """Channels that are enabled AND fully configured | 已启用且配置完整的渠道
+
+    The single definition of "usable channel"; diagnose.sh imports it too.
+    """
+    required = (
+        ("feishu", "push_fs_enabled", ("fs_webhook",)),
+        ("pushplus", "push_wx_enabled", ("wx_token",)),
+        ("telegram", "push_tg_enabled", ("tg_token", "tg_chat_id")),
+    )
+    return [name for name, flag, keys in required
+            if config.get(flag) and all(config.get(k) for k in keys)]
 
 
 def html_to_lark_md(text: str) -> str:
@@ -128,10 +120,8 @@ class PushService:
     _executor_lock = threading.Lock()  # guards _executors and _pending
     _pending: Dict[str, int] = {}      # per channel: in-flight + queued | 各渠道排队数
     _stop_deadline: Optional[float] = None
-    _tls_lock = threading.Lock()
-    _insecure_uses = 0     # How many times we downgraded TLS | TLS 降级次数
     _stats_lock = threading.Lock()
-    _stats = {"ok": 0, "failed": 0, "dropped": 0, "skipped": 0, "tls_downgraded": 0}
+    _stats = {"ok": 0, "failed": 0, "dropped": 0, "skipped": 0}
     _recent_failures = collections.deque(maxlen=10)
     # Last HTTP Date seen from any endpoint | 最近一次响应里的服务器时间
     # Used to recover from an unsynchronised system clock on cold boot (Feishu 19021).
@@ -178,7 +168,6 @@ class PushService:
             data = dict(cls._stats)
             data["pending"] = sum(cls._pending.values())
             data["recent_failures"] = list(cls._recent_failures)
-            data["tls_downgraded"] = cls._insecure_uses
         return data
 
     # ---------- helpers ----------
@@ -245,8 +234,8 @@ class PushService:
 
     @classmethod
     def _http_post(cls, url: str, data: Optional[bytes] = None, is_json: bool = False,
-                   retries: int = PUSH_RETRY, allow_insecure: bool = True) -> Tuple[bool, str]:
-        """POST with bounded retries + policy-controlled TLS fallback.
+                   retries: int = PUSH_RETRY) -> Tuple[bool, str]:
+        """POST with bounded retries over verified TLS.
 
         Returns (transport_ok, body). Total wall time is capped by PUSH_TIME_BUDGET,
         so a dead endpoint cannot hold a worker for minutes.
@@ -259,51 +248,23 @@ class PushService:
         try:
             verified = _verified_context()
         except Exception as e:  # pragma: no cover - depends on host CA store
-            log.error("Cannot build a verified TLS context (%s); every request for %s "
-                      "will use UNVERIFIED TLS until the CA bundle is fixed",
-                      e, safe_url)
-            verified = None
+            log.error("Cannot build a verified TLS context (%s), %s dropped", e, safe_url)
+            return False, ""
 
         for attempt in range(retries + 1):
             if time.monotonic() >= deadline:
                 log.warning("Time budget %.0fs exhausted for %s", PUSH_TIME_BUDGET, safe_url)
                 break
 
-            if verified is not None:
-                state, body = cls._attempt(url, data, is_json, verified)
-            else:
-                # No CA store at all: stay explicit rather than silently insecure.
-                # 系统没有可用 CA 库时明确降级，并记录日志。
-                state, body = "tls", "no verified context"
-
+            state, body = cls._attempt(url, data, is_json, verified)
             if state == "ok":
                 return True, body
             if state == "http4xx":
                 log.error("HTTP 4xx for %s: %s", safe_url, body)
                 return False, body
-
             if state == "tls":
-                if not allow_insecure:
-                    log.error(
-                        "TLS verification failed for %s and the insecure fallback is disabled "
-                        "for this channel (it carries a credential) — dropped",
-                        safe_url)
-                    return False, ""
-                if time.monotonic() >= deadline:
-                    log.warning("Time budget reached before the insecure retry for %s",
-                                safe_url)
-                    break
-                with cls._tls_lock:
-                    cls._insecure_uses += 1
-                    uses = cls._insecure_uses
-                log.warning(
-                    "Certificate verification failed for %s, retrying with verification "
-                    "DISABLED (downgrades so far: %s)", safe_url, uses)
-                state, body = cls._attempt(url, data, is_json, _insecure_context())
-                if state == "ok":
-                    return True, body
-                if state == "http4xx":
-                    return False, body
+                log.error("TLS verification failed for %s — dropped", safe_url)
+                return False, ""
 
             if attempt < retries:
                 remaining = deadline - time.monotonic()
@@ -451,10 +412,17 @@ class PushService:
                     payload["sign"] = cls.get_fs_sign(secret, ts)
                 return cls._http_post(config["fs_webhook"],
                                       data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-                                      is_json=True, allow_insecure=False)
+                                      is_json=True)
 
-            # The hook id inside the URL is a credential: no unverified TLS for it.
-            # hook id 在 URL 里，属于凭据，禁止降级到不校验的 TLS。
+            def send_with_server_time(ts: str) -> Tuple[bool, bool, str]:
+                """Sign with server time; returns (delivered, transport_ok, body)."""
+                ok2, body2 = sign_and_send(ts)
+                delivered = ok2 and cls._json_field(body2, "code", "StatusCode") in (0, "0")
+                if delivered:
+                    log.info("Feishu push delivered using server time; "
+                             "enable NTP to avoid future mismatches")
+                return delivered, ok2, body2
+
             local_ts = cls._local_timestamp()
             if local_ts is None and secret:
                 # Wall clock is clearly broken (no RTC, NTP not yet applied): a signed
@@ -469,10 +437,8 @@ class PushService:
                               "server time available (enable NTP to fix the clock)")
                     return False
 
-                ok2, body2 = sign_and_send(server_ts)
-                if ok2 and cls._json_field(body2, "code", "StatusCode") in (0, "0"):
-                    log.info("Feishu push delivered using server time; "
-                             "enable NTP to avoid future mismatches")
+                delivered, ok2, body2 = send_with_server_time(server_ts)
+                if delivered:
                     return True
                 # We signed with a trustworthy server timestamp and still failed,
                 # so the clock is no longer the cause: report the real reason
@@ -526,10 +492,8 @@ class PushService:
                 if secret and server_ts and server_ts != local_ts:
                     log.info("Retrying Feishu push with server timestamp %s (local %s)",
                              server_ts, local_ts)
-                    ok2, body2 = sign_and_send(server_ts)
-                    if ok2 and cls._json_field(body2, "code", "StatusCode") in (0, "0"):
-                        log.info("Feishu push delivered using server time; "
-                                 "enable NTP to avoid future mismatches")
+                    delivered, _, body2 = send_with_server_time(server_ts)
+                    if delivered:
                         return True
                     # The retry used the correct server time and still failed:
                     # that is a signature/secret problem, not a clock problem.
@@ -553,7 +517,7 @@ class PushService:
                        "content": html_content, "template": "html"}
             ok, body = cls._http_post("https://www.pushplus.plus/send",
                                       data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-                                      is_json=True, allow_insecure=False)
+                                      is_json=True)
             if not ok:
                 return False
             code = cls._json_field(body, "code")
@@ -576,9 +540,7 @@ class PushService:
                 "parse_mode": "HTML",
                 "disable_web_page_preview": "true",
             }).encode("utf-8")
-            # The bot token is part of the URL: never fall back to unverified TLS.
-            # bot token 在 URL 里，禁止降级到不校验的 TLS。
-            ok, body = cls._http_post(url, data=data, allow_insecure=False)
+            ok, body = cls._http_post(url, data=data)
             if not ok:
                 return False
             if cls._json_field(body, "ok") is True:
@@ -593,23 +555,23 @@ class PushService:
     @staticmethod
     def has_channel(config: Dict) -> bool:
         """True when at least one channel is enabled AND configured | 是否至少有一个可用通道"""
-        return bool(
-            (config.get("push_fs_enabled") and config.get("fs_webhook")) or
-            (config.get("push_wx_enabled") and config.get("wx_token")) or
-            (config.get("push_tg_enabled") and config.get("tg_token") and config.get("tg_chat_id"))
-        )
+        return bool(enabled_channel_names(config))
 
     @classmethod
     def _channels(cls, config: Dict, type_label: str, body_text: str, is_voice: bool):
         """Enabled channels as name -> callable | 已启用渠道"""
-        tasks = {}
-        if config.get("push_fs_enabled") and config.get("fs_webhook"):
-            tasks["feishu"] = lambda: cls._push_feishu(config, type_label, body_text, is_voice)
-        if config.get("push_wx_enabled") and config.get("wx_token"):
-            tasks["pushplus"] = lambda: cls._push_wechat(config, type_label, body_text)
-        if config.get("push_tg_enabled") and config.get("tg_token") and config.get("tg_chat_id"):
-            tasks["telegram"] = lambda: cls._push_telegram(config, type_label, body_text)
-        return tasks
+        senders = {
+            "feishu": lambda: cls._push_feishu(config, type_label, body_text, is_voice),
+            "pushplus": lambda: cls._push_wechat(config, type_label, body_text),
+            "telegram": lambda: cls._push_telegram(config, type_label, body_text),
+        }
+        return {name: senders[name] for name in enabled_channel_names(config)}
+
+    @classmethod
+    def _skip_no_channel(cls):
+        logging.getLogger(__name__).warning(
+            "No push channel enabled/configured, notification dropped")
+        cls._count("skipped")
 
     @classmethod
     def _report(cls, results: Dict[str, bool], type_label: str) -> bool:
@@ -649,9 +611,7 @@ class PushService:
         """Synchronous delivery (boot notice, --test) | 同步发送"""
         tasks = cls._channels(config, type_label, body_text, is_voice)
         if not tasks:
-            logging.getLogger(__name__).warning(
-                "No push channel enabled/configured, notification dropped")
-            cls._count("skipped")
+            cls._skip_no_channel()
             return False
         return cls._report({k: cls._run_channel(t) for k, t in tasks.items()}, type_label)
 
@@ -666,16 +626,16 @@ class PushService:
         """
         log = logging.getLogger(__name__)
 
-        if not cls.has_channel(config):
-            log.warning("No push channel enabled/configured, notification dropped")
-            cls._count("skipped")
-            return None if async_mode else False
-
         if not async_mode:
             return cls._do_push_logic(config, type_label, body_text, is_voice)
 
+        tasks = cls._channels(config, type_label, body_text, is_voice)
+        if not tasks:
+            cls._skip_no_channel()
+            return None
+
         queued, results = {}, {}
-        for name, task in cls._channels(config, type_label, body_text, is_voice).items():
+        for name, task in tasks.items():
             future = cls._submit(
                 name, lambda t=task, at=time.monotonic(): cls._run_channel(t, at))
             if future is None:

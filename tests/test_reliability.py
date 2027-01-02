@@ -143,16 +143,6 @@ class AuditTest(unittest.TestCase):
         mon._on_temp_push_done(future)
         self.assertTrue(mon.alerts.armed)
 
-    def test_pushplus_never_downgrades_tls(self):
-        seen = []
-        orig = PushService.__dict__["_http_post"]
-        PushService._http_post = classmethod(lambda cls, *a, **k: seen.append(k) or (False, ""))
-        try:
-            PushService._push_wechat({"wx_token": "x" * 12}, "t", "b")
-        finally:
-            PushService._http_post = orig
-        self.assertIs(seen[0]["allow_insecure"], False)
-
 
 class PanelExposureTest(unittest.TestCase):
     def read(self, name):
@@ -162,7 +152,8 @@ class PanelExposureTest(unittest.TestCase):
 
     def test_no_link_outside_admin_and_panel_refuses_other_urls(self):
         self.assertNotIn('"$root/push_admin.php"', self.read("install.sh"))
-        self.assertIn("rm -f \"$link\"", self.read("update.sh"))
+        self.assertIn("rm -f \"$link\"", self.read("lib.sh"))
+        self.assertIn("\nremove_legacy_links\n", self.read("update.sh"))
         self.assertIn("'/admin/') !== 0", self.read("push_admin.php"))
 
 

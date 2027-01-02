@@ -62,9 +62,7 @@ def _detect_mode(line: str) -> str:
 
 def _clean_target(target: str) -> str:
     """Normalise talkgroup / destination field | 规范目标字段"""
-    target = " ".join(target.split())
-    # "TG 46001" -> keep readable but collapse double spaces
-    return target.strip()
+    return " ".join(target.split())
 
 
 def parse_line(line: str):

@@ -42,7 +42,7 @@ class TestWebPanelSudoUsage(unittest.TestCase):
         self.assertIn('sudo_cmd("/bin/mount -o remount,', self.source)
 
     def test_sudoers_covers_both_mount_paths(self):
-        for script in ("install.sh", "update.sh"):
+        for script in ("lib.sh",):
             body = (ROOT / script).read_text(encoding="utf-8")
             self.assertIn("/bin/mount -o remount\\,rw /", body)
             self.assertIn("/usr/bin/mount -o remount\\,rw /", body)
@@ -51,7 +51,7 @@ class TestWebPanelSudoUsage(unittest.TestCase):
         # sudoers uses commas as command separators; `remount,rw` must be
         # written as `remount\\,rw` or the whole file fails to parse and sudo
         # refuses every command with a caret error.
-        for script in ("install.sh", "update.sh"):
+        for script in ("lib.sh",):
             body = (ROOT / script).read_text(encoding="utf-8")
             for line in body.splitlines():
                 if "NOPASSWD:" in line and "mount" in line:
@@ -75,22 +75,19 @@ class TestWebPanelSudoUsage(unittest.TestCase):
         body = (ROOT / "install.sh").read_text(encoding="utf-8")
         self.assertIn("/var/www/dashboard/index.php", body)
         self.assertNotIn('ADMIN_INDEX="/var/www/dashboard/admin/index.php"', body)
-        self.assertIn("/admin/(?:update|power|configure)\\.php", body)
-        self.assertIn("in_php_comment", body)
+        self.assertIn('nav_link.py" inject', body)
 
 
 class TestMenuInjection(unittest.TestCase):
     def test_anchor_inside_php_comment_is_ignored(self):
         # A docblock line that merely mentions configure.php used to be picked
         # as the anchor, so the generated echo was commented out and no button
-        # ever appeared. Run the exact heredoc from install.sh to prove it skips
+        # ever appeared. Run the injector to prove it skips
         # comment lines and repairs a stale injection.
         import subprocess
         import sys
         import tempfile
 
-        body = (ROOT / "install.sh").read_text(encoding="utf-8")
-        block = body.split("python3 - $ADMIN_INDEXES <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
         with tempfile.TemporaryDirectory() as tmp:
             page = Path(tmp) / "index.php"
             page.write_text(
@@ -104,8 +101,7 @@ class TestMenuInjection(unittest.TestCase):
                 encoding="utf-8",
             )
             proc = subprocess.run(
-                [sys.executable, "-", str(page)],
-                input=block,
+                [sys.executable, "-B", str(ROOT / "nav_link.py"), "inject", str(page)],
                 text=True,
                 capture_output=True,
             )
@@ -127,8 +123,6 @@ class TestMenuInjection(unittest.TestCase):
         import sys
         import tempfile
 
-        body = (ROOT / "install.sh").read_text(encoding="utf-8")
-        block = body.split("python3 - $ADMIN_INDEXES <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
         with tempfile.TemporaryDirectory() as tmp:
             page = Path(tmp) / "index.php"
             page.write_text(
@@ -138,8 +132,8 @@ class TestMenuInjection(unittest.TestCase):
                 encoding="utf-8",
             )
             proc = subprocess.run(
-                [sys.executable, "-", str(page)],
-                input=block, text=True, capture_output=True,
+                [sys.executable, "-B", str(ROOT / "nav_link.py"), "inject", str(page)],
+                text=True, capture_output=True,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             patched = page.read_text(encoding="utf-8")
@@ -166,15 +160,12 @@ class TestUninstallCleanup(unittest.TestCase):
 
 
 class TestTimeSyncSetup(unittest.TestCase):
-    def test_install_enables_ntp(self):
-        body = (ROOT / "install.sh").read_text(encoding="utf-8")
-        self.assertIn("timedatectl set-ntp true", body)
-        self.assertIn("systemctl enable --now systemd-timesyncd.service", body)
-
-    def test_update_enables_ntp(self):
-        body = (ROOT / "update.sh").read_text(encoding="utf-8")
-        self.assertIn("timedatectl set-ntp true", body)
-        self.assertIn("systemctl enable --now systemd-timesyncd.service", body)
+    def test_lib_enables_ntp_and_both_scripts_call_it(self):
+        lib = (ROOT / "lib.sh").read_text(encoding="utf-8")
+        self.assertIn("timedatectl set-ntp true", lib)
+        self.assertIn("systemctl enable --now systemd-timesyncd.service", lib)
+        for script in ("install.sh", "update.sh"):
+            self.assertIn("\nenable_ntp\n", (ROOT / script).read_text(encoding="utf-8"))
 
     def test_service_waits_for_time_sync(self):
         unit = (ROOT / "mmdvm_push.service").read_text(encoding="utf-8")

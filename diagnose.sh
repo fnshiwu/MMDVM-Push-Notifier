@@ -93,17 +93,21 @@ if [ -f "$CONFIG_FILE" ]; then
     else
         err "JSON 语法错误 —— 服务会退回默认配置"
     fi
-    python3 - "$CONFIG_FILE" <<'PY'
+    python3 -B - "$CONFIG_FILE" "$INSTALL_DIR" <<'PY'
 import json, sys
 try:
     with open(sys.argv[1], encoding="utf-8") as fh:
         c = json.load(fh)
 except Exception as exc:
     print("  读取失败:", exc); raise SystemExit
-enabled = []
-if c.get("push_fs_enabled") and c.get("fs_webhook"): enabled.append("Feishu")
-if c.get("push_wx_enabled") and c.get("wx_token"): enabled.append("PushPlus")
-if c.get("push_tg_enabled") and c.get("tg_token") and c.get("tg_chat_id"): enabled.append("Telegram")
+try:
+    sys.path.insert(0, sys.argv[2])
+    from config import ConfigManager
+    from notifier import enabled_channel_names
+    enabled = enabled_channel_names(ConfigManager.get_config(sys.argv[1]))
+except Exception as exc:
+    enabled = []
+    print("  通道检查失败:", exc)
 print("  已启用通道:", ", ".join(enabled) if enabled else "无（!!! 至少启用一个通道）")
 print("  我的呼号:", c.get("my_callsign") or "(未设置)")
 print("  最小时长:", c.get("min_duration"), "s  静音:", c.get("quiet_mode", {}).get("enabled"))

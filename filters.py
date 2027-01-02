@@ -89,14 +89,13 @@ def _prune_seen(seen: dict, now: float, window: float):
         seen.clear()
 
 
-def should_push(conf: dict, event: dict, last_msg: dict = None, seen: dict = None) -> bool:
+def should_push(conf: dict, event: dict, seen: dict = None) -> bool:
     """Decide whether to push based on filters and deduplication | 根据过滤器和去重逻辑判断是否推送
 
-    ``seen`` is a ``(call, target) -> timestamp`` map owned by the caller. When it is
-    provided, a passing event is recorded into it, so A-B-A alternation is deduped
-    correctly (the legacy single-entry ``last_msg`` comparison is kept as fallback).
-    ``seen`` 为调用方持有的 `(呼号, 目标) -> 时间戳` 表；传入时通过的事件会被登记，
-    这样 A-B-A 交替不会再重复推送；不传时退回旧的单条比较逻辑。
+    ``seen`` is a ``(call, target) -> timestamp`` map owned by the caller; a passing
+    event is recorded into it, so A-B-A alternation is deduped correctly.
+    Without it no duplicate suppression is applied.
+    ``seen`` 为调用方持有的 `(呼号, 目标) -> 时间戳` 表；不传则不做去重。
     """
     focus = _parse_list(conf.get('focus_list', []))
     ignore = _parse_list(conf.get('ignore_list', []))
@@ -125,23 +124,15 @@ def should_push(conf: dict, event: dict, last_msg: dict = None, seen: dict = Non
         return False
 
     # 4. Deduplication | 去重
+    if seen is None:
+        return True
     now = time.time()
     key = (call, target)
-
-    if seen is not None:
-        _prune_seen(seen, now, dedup_window)
-        last_ts = seen.get(key)
-        if last_ts is not None and now - last_ts < dedup_window:
-            return False
-        seen[key] = now
-        return True
-
-    last_msg = last_msg or {}
-    if (call == (last_msg.get("call") or "") and
-            target == (last_msg.get("target") or "") and
-            (now - float(last_msg.get("ts") or 0)) < dedup_window):
+    _prune_seen(seen, now, dedup_window)
+    last_ts = seen.get(key)
+    if last_ts is not None and now - last_ts < dedup_window:
         return False
-
+    seen[key] = now
     return True
 
 

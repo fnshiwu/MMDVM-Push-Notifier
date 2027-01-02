@@ -15,7 +15,6 @@ CPU_CACHE_TIMEOUT = 3.0  # CPU cache timeout in seconds | CPU 缓存超时（秒
 TEMP_MIN_CELSIUS = -50.0  # Minimum temperature in Celsius | 最低温度（摄氏度）
 TEMP_MAX_CELSIUS = 150.0  # Maximum temperature in Celsius | 最高温度（摄氏度）
 SUBPROCESS_TIMEOUT = 5  # Subprocess timeout in seconds | 子进程超时（秒）
-SECONDS_PER_DAY = 86400  # Seconds per day | 一天的秒数
 
 
 class Hardware:
@@ -26,17 +25,11 @@ class Hardware:
         self._cpu_prev_idle = None
         self._last_cpu_read = 0.0  # CPU cache timestamp | CPU 缓存时间戳
         self._cached_cpu = "0"     # CPU cached value | CPU 缓存值
-        self._cache_start_time = time.time()  # Track cache age | 跟踪缓存年龄
 
-    def _reset_cpu_cache_if_needed(self):
-        """Reset CPU cache after 24 hours to prevent overflow | 24小时后重置 CPU 缓存防止溢出"""
-        if time.time() - self._cache_start_time > SECONDS_PER_DAY:
-            self._cpu_prev_total = None
-            self._cpu_prev_idle = None
-            self._last_cpu_read = 0.0
-            self._cached_cpu = "0"  # Also reset cached value | 同时重置缓存值
-            self._cache_start_time = time.time()
-            logging.getLogger(__name__).info("CPU cache reset after 24 hours")
+    def _remember_cpu(self, value: str, now: float) -> str:
+        self._last_cpu_read = now
+        self._cached_cpu = value
+        return value
 
     def _cpu_percent_top(self) -> str:
         """Get system CPU usage | 获取系统 CPU 占用率
@@ -46,9 +39,6 @@ class Hardware:
         only as a fallback for non-Linux or a missing /proc.
         优先读 /proc/stat（更轻、无子进程）；top 仅作非 Linux 或缺 /proc 时的兜底。
         """
-        # Reset cache if needed | 如需要则重置缓存
-        self._reset_cpu_cache_if_needed()
-
         # Return cached value if within timeout | 如果在超时时间内则返回缓存值
         now = time.time()
         if now - self._last_cpu_read < CPU_CACHE_TIMEOUT:
@@ -63,9 +53,7 @@ class Hardware:
         # _cpu_from_proc_stat 内部已吞异常并在失败时返回 None，此处无需再包 try/except。
         result_str = self._cpu_from_proc_stat()
         if result_str is not None:
-            self._last_cpu_read = now
-            self._cached_cpu = result_str
-            return result_str
+            return self._remember_cpu(result_str, now)
 
         # Fallback: top | 兜底：top
         try:
@@ -88,10 +76,7 @@ class Hardware:
                 if m:
                     idle = float(m.group(1))
                     busy = max(0.0, min(100.0, 100.0 - idle))
-                    result_str = f"{busy:.1f}"
-                    self._last_cpu_read = now
-                    self._cached_cpu = result_str
-                    return result_str
+                    return self._remember_cpu(f"{busy:.1f}", now)
                 comps = {}
                 for key in ("us", "sy", "ni", "wa", "hi", "si", "st"):
                     m2 = re.search(r'(\d+(?:\.\d+)?)\s*' + key, out)
@@ -99,10 +84,7 @@ class Hardware:
                         comps[key] = float(m2.group(1))
                 if comps:
                     busy = sum(comps.values())
-                    result_str = f"{busy:.1f}"
-                    self._last_cpu_read = now
-                    self._cached_cpu = result_str
-                    return result_str
+                    return self._remember_cpu(f"{busy:.1f}", now)
         except subprocess.TimeoutExpired:
             logging.getLogger(__name__).debug("top command timeout")
         except Exception as e:
@@ -114,19 +96,9 @@ class Hardware:
         """Parse /proc/stat line and return (total, idle) | 解析 /proc/stat 行返回 (总计, 空闲)"""
         if not parts or parts[0] != "cpu":
             return 0, 0
-        nums = [int(x) for x in parts[1:]]
-        user = nums[0] if len(nums) > 0 else 0
-        nice = nums[1] if len(nums) > 1 else 0
-        system = nums[2] if len(nums) > 2 else 0
-        idle = nums[3] if len(nums) > 3 else 0
-        iowait = nums[4] if len(nums) > 4 else 0
-        irq = nums[5] if len(nums) > 5 else 0
-        softirq = nums[6] if len(nums) > 6 else 0
-        steal = nums[7] if len(nums) > 7 else 0
-        idle_all = idle
-        nonidle = user + nice + system + irq + softirq + steal + iowait
-        total = idle_all + nonidle
-        return total, idle_all
+        # user nice system idle iowait irq softirq steal (guest is already in user)
+        nums = [int(x) for x in parts[1:]] + [0] * 8
+        return sum(nums[:8]), nums[3]
 
     def _cpu_from_proc_stat(self) -> Optional[str]:
         """Get CPU from /proc/stat; None when unreadable | 从 /proc/stat 获取 CPU，读不到返回 None
@@ -135,9 +107,6 @@ class Hardware:
         distinguish "0% busy" from "could not read".
         完全空闲的合法采样返回 "0.0"（而非 None），调用方借此区分 0% 与读不到。
         """
-        # Reset cache if needed | 如需要则重置缓存
-        self._reset_cpu_cache_if_needed()
-
         try:
             with open("/proc/stat", "r") as f:
                 parts = f.readline().split()
@@ -196,47 +165,40 @@ class Hardware:
             logging.getLogger(__name__).debug(f"/proc/meminfo read failed: {e}")
         return "0%"
 
+    @staticmethod
+    def _read_proc_sample(pid: int) -> Optional[Tuple[int, int]]:
+        """(total jiffies, this process's utime+stime) or None | 单次采样"""
+        with open("/proc/stat", "r") as f:
+            parts = f.readline().split()
+        if not parts or parts[0] != "cpu":
+            return None
+        total = sum(int(x) for x in parts[1:])
+        with open(f"/proc/{pid}/stat", "r") as f2:
+            fields = f2.read().split()
+        if len(fields) < 17:
+            return None
+        return total, int(fields[13]) + int(fields[14])
+
     def _cpu_percent_process(self, interval: float = 1.0) -> str:
-        """Get process CPU usage by reading /proc/stat | 通过读取 /proc/stat 获取进程 CPU 占用率"""
+        """Process CPU usage from /proc/stat and /proc/<pid>/stat | 进程 CPU 占用率
+
+        Blocks for ``interval`` seconds between the two samples.
+        """
         try:
             pid = os.getpid()
-            with open("/proc/stat", "r") as f:
-                parts = f.readline().split()
-            if not parts or parts[0] != "cpu":
+            first = self._read_proc_sample(pid)
+            if first is None:
                 return "0"
-            total1 = sum(int(x) for x in parts[1:])
-            with open(f"/proc/{pid}/stat", "r") as f2:
-                p1 = f2.read().split()
-            if len(p1) < 17:
-                return "0"
-            utime1 = int(p1[13]); stime1 = int(p1[14])
-            
-            # Non-blocking if interval is small? No, sleep is blocking.
-            # Callers should handle threading if needed.
             if interval > 0:
                 time.sleep(interval)
-            
-            with open("/proc/stat", "r") as f:
-                parts = f.readline().split()
-            if not parts or parts[0] != "cpu":
+            second = self._read_proc_sample(pid)
+            if second is None:
                 return "0"
-            total2 = sum(int(x) for x in parts[1:])
-            with open(f"/proc/{pid}/stat", "r") as f2:
-                p2 = f2.read().split()
-            if len(p2) < 17:
-                return "0"
-            utime2 = int(p2[13]); stime2 = int(p2[14])
 
-            delta_proc = (utime2 + stime2) - (utime1 + stime1)
-            delta_total = total2 - total1
+            delta_total = second[0] - first[0]
             cpus = os.cpu_count() or 1
-            pct = 0.0 if delta_total <= 0 else (delta_proc * 100.0 / delta_total) * cpus
-            if pct < 0.0:
-                pct = 0.0
-            max_pct = 100.0 * cpus
-            if pct > max_pct:
-                pct = max_pct
-            return f"{pct:.1f}"
+            pct = 0.0 if delta_total <= 0 else ((second[1] - first[1]) * 100.0 / delta_total) * cpus
+            return f"{max(0.0, min(100.0 * cpus, pct)):.1f}"
         except Exception as e:
             logging.getLogger(__name__).debug(f"Process CPU read failed: {e}")
             return "0"

@@ -124,11 +124,9 @@ class TestTailAndDedup(unittest.TestCase):
         event = {"call": "BG5ABC", "target": "TG 1", "dur": 3.0, "is_voice": True}
         key = ("BG5ABC", "TG 1")
         self.monitor._seen[key] = time.time()
-        self.monitor.last_msg = {"call": "BG5ABC", "target": "TG 1", "ts": time.time()}
 
         self.monitor._on_push_done(FakeFuture(False), event)
         self.assertNotIn(key, self.monitor._seen)
-        self.assertEqual(self.monitor.last_msg["call"], "")
 
     def test_successful_push_keeps_dedup_entry(self):
         event = {"call": "BG5ABC", "target": "TG 1", "dur": 3.0, "is_voice": True}
@@ -142,17 +140,17 @@ class TestTailAndDedup(unittest.TestCase):
         # workers (_on_push_done). Every site must hold _dedup_lock or pruning
         # can iterate a dict that another thread is popping.
         import inspect
-        for method_name in ("process_line", "_on_push_done"):
+        for method_name in ("process_line", "_release_dedup"):
             source = inspect.getsource(getattr(m.MMDVMMonitor, method_name))
             self.assertIn("with self._dedup_lock:", source, method_name)
             self.assertLess(
                 source.index("with self._dedup_lock:"),
-                source.index("forget_pushed" if method_name == "_on_push_done"
+                source.index("forget_pushed" if method_name == "_release_dedup"
                              else "should_push("),
                 method_name,
             )
         process = inspect.getsource(m.MMDVMMonitor.process_line)
-        self.assertEqual(process.count("with self._dedup_lock:"), 3)
+        self.assertNotIn("forget_pushed", process)
 
 
 class TestHealthHelpers(unittest.TestCase):
@@ -165,7 +163,7 @@ class TestHealthHelpers(unittest.TestCase):
                 fh.write("[2026-05-01] [INFO] Push queued\n")
                 fh.write("[2026-05-01] [ERROR] PUSH_FAILED channel=telegram title=语音通联\n")
                 fh.write("[2026-05-01] [ERROR] PUSH_FAILED channel=feishu title=语音通联\n")
-            result = m._recent_push_failures()
+            result = m._scan_app_log("PUSH_FAILED")[0]
             self.assertEqual(result["count"], 2)
             self.assertIn("PUSH_FAILED", result["last"])
         finally:
@@ -175,7 +173,7 @@ class TestHealthHelpers(unittest.TestCase):
         original = m.APP_LOG_DIR
         m.APP_LOG_DIR = os.path.join(tempfile.mkdtemp(), "nope")
         try:
-            self.assertEqual(m._recent_push_failures(), {"count": 0, "last": ""})
+            self.assertEqual(m._scan_app_log("PUSH_FAILED"), [{"count": 0, "last": ""}])
         finally:
             m.APP_LOG_DIR = original
 

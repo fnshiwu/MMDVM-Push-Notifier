@@ -17,7 +17,6 @@ import time
 import signal
 import socket
 import logging
-import atexit
 import tempfile
 import platform
 import threading
@@ -37,7 +36,7 @@ from config import ConfigManager
 # =========================
 # Global Constants | 全局常量
 # =========================
-VERSION = "v3.9.12"
+VERSION = "v4.0"
 CONFIG_FILE = os.environ.get("MMDVM_PUSH_CONFIG", "/etc/mmdvm_push.json")
 LOCAL_ID_FILE = "/usr/local/etc/nextionUsers.csv"
 
@@ -64,7 +63,7 @@ RUNNING = True
 
 
 def _install_signal_handlers():
-    """SIGTERM from systemd must exit cleanly so atexit can flush pushes."""
+    """SIGTERM from systemd must exit cleanly so main() can flush pushes."""
     def _handler(signum, frame):
         global RUNNING
         RUNNING = False
@@ -174,9 +173,6 @@ def _log_startup_banner():
                 PISTAR_VERSION, DEBIAN_VERSION, PYTHON_VERSION, IS_BOOKWORM, IS_TRIXIE)
 
 
-atexit.register(PushService.shutdown)
-
-
 # =========================
 # Log file helpers | 日志文件辅助函数
 # =========================
@@ -208,7 +204,6 @@ _RE_DATED_LOG = re.compile(r'^MMDVM-(\d{4}-\d{2}-\d{2})\.log$')
 class MMDVMMonitor:
     def __init__(self):
         self._unparsed_warned_at = 0.0
-        self.last_msg: Dict[str, Any] = {"call": "", "target": "", "ts": 0}
         # Per-(call, target) dedup timestamps, so A-B-A alternation is handled
         # 按 (呼号, 目标) 记录去重时间，A-B-A 交替不会再重复推送
         self._seen: Dict[Any, float] = {}
@@ -582,13 +577,13 @@ class MMDVMMonitor:
         # runs on a push worker. Both sides must hold the same lock or pruning
         # can iterate a dict that is being popped (RuntimeError kills the tail).
         # tail 线程在 should_push() 中改 _seen，本回调在推送线程执行，必须共用同一把锁。
-        with self._dedup_lock:
-            forget_pushed(self._seen, event)
-            if (self.last_msg.get("call") == event['call'] and
-                    self.last_msg.get("target") == event['target']):
-                self.last_msg = {"call": "", "target": "", "ts": 0}
+        self._release_dedup(event)
         logger.warning("Push failed for %s -> %s, dedup entry released (will retry on next line)",
                        event['call'], event['target'])
+
+    def _release_dedup(self, event: Dict[str, Any]):
+        with self._dedup_lock:
+            forget_pushed(self._seen, event)
 
     def process_line(self, line: str):
         event = parse_line(line)
@@ -606,16 +601,11 @@ class MMDVMMonitor:
             return
 
         with self._dedup_lock:
-            should = should_push(conf, event, self.last_msg, self._seen)
+            should = should_push(conf, event, self._seen)
         if not should:
             return
 
-        curr_ts = time.time()
-        with self._dedup_lock:
-            self.last_msg.update({"call": event['call'],
-                                  "target": event['target'],
-                                  "ts": curr_ts})
-        self.last_activity_ts = curr_ts
+        self.last_activity_ts = time.time()
 
         try:
             info = self.identity.get_info(event['call'])
@@ -636,11 +626,7 @@ class MMDVMMonitor:
             # Dropped (queue full / no channel): release the dedup entry so the
             # next line for this QSO can still be delivered.
             # 被丢弃（队列满/无可用通道）：释放去重记录，同一通联的下一行仍可补推。
-            with self._dedup_lock:
-                forget_pushed(self._seen, event)
-                if (self.last_msg.get("call") == event['call'] and
-                        self.last_msg.get("target") == event['target']):
-                    self.last_msg = {"call": "", "target": "", "ts": 0}
+            self._release_dedup(event)
             logger.warning("Push not queued for %s -> %s (dropped or no channel)",
                            event['call'], event['target'])
 
@@ -670,8 +656,7 @@ class MMDVMMonitor:
         except Exception:
             parser_ok = False
 
-        push_fail = _recent_push_failures()
-        missed = _recent_push_failures(marker="] UNPARSED ")
+        push_fail, missed = _scan_app_log("PUSH_FAILED", "] UNPARSED ")
 
         return {
             "version": VERSION,
@@ -712,12 +697,12 @@ class MMDVMMonitor:
         }
 
 
-def _recent_push_failures(tail_bytes: int = 65536, marker: str = "PUSH_FAILED"):
-    """Count PUSH_FAILED markers in the tail of the app log | 统计日志尾部的推送失败
+def _scan_app_log(*markers: str, tail_bytes: int = 65536) -> List[Dict[str, Any]]:
+    """Count marker lines in the tail of the app log, one read for all markers.
 
     The service writes one ``PUSH_FAILED`` line per undelivered notification, so the
     panel can surface "you missed N pushes" without any IPC.
-    服务每次推送失败都会写一行 PUSH_FAILED，面板据此提示漏推次数，无需 IPC。
+    一次读取日志尾部，按标记分别统计（推送失败 / 未解析行）。
     """
     path = os.path.join(APP_LOG_DIR, "mmdvm_push.log")
     try:
@@ -727,9 +712,13 @@ def _recent_push_failures(tail_bytes: int = 65536, marker: str = "PUSH_FAILED"):
             fh.seek(max(0, size - tail_bytes))
             data = fh.read().decode("utf-8", errors="replace")
     except OSError:
-        return {"count": 0, "last": ""}
-    lines = [ln for ln in data.splitlines() if marker in ln]
-    return {"count": len(lines), "last": lines[-1].strip()[:200] if lines else ""}
+        data = ""
+    lines = data.splitlines()
+    result = []
+    for marker in markers:
+        hits = [ln for ln in lines if marker in ln]
+        result.append({"count": len(hits), "last": hits[-1].strip()[:200] if hits else ""})
+    return result
 
 
 def _config_is_valid() -> bool:
@@ -818,8 +807,10 @@ def main() -> int:
     _log_startup_banner()
 
     monitor = MMDVMMonitor()
-    monitor.run()
-    PushService.shutdown()  # explicit: bounded drain before interpreter exit
+    try:
+        monitor.run()
+    finally:
+        PushService.shutdown()  # bounded drain before interpreter exit
 
     logger.info("MMDVM-Push-Notifier stopped")
     return 0
