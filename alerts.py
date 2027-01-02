@@ -63,7 +63,8 @@ class AlertManager:
 
         # Handle sensor errors: keep the current state, do not re-arm blindly
         # 传感器异常时保持状态，避免异常读数反复触发/复位
-        if current_val < -1.5:  # -2.0 is ERROR
+        # -2.0 is ERROR; "N/A" carries -1.0 and must not count as "cooled down"
+        if display_str == "N/A" or current_val < -1.5:
             return None
 
         # 3. Check Threshold logic

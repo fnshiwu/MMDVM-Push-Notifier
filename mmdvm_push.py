@@ -36,7 +36,7 @@ from config import ConfigManager
 # =========================
 # Global Constants | 全局常量
 # =========================
-VERSION = "v4.0"
+VERSION = "v4.0.1"
 CONFIG_FILE = os.environ.get("MMDVM_PUSH_CONFIG", "/etc/mmdvm_push.json")
 LOCAL_ID_FILE = "/usr/local/etc/nextionUsers.csv"
 
@@ -48,6 +48,7 @@ LOG_GLOBS = ("MMDVM-*.log", "MMDVM*.log", "mmdvmhost*.log", "mmdvm*.log")
 MEMORY_CHECK_INTERVAL = 3600   # Seconds between self memory audits
 MEMORY_THRESHOLD_KB = 96 * 1024  # Warn above 96 MB RSS
 LOG_CHECK_INTERVAL = 5         # Seconds between rotation/truncation checks
+TAIL_ERROR_DELAY = 2           # Seconds before reopening after an error
 UNPARSED_LOG_INTERVAL = 60     # Rate limit for parse-miss warnings
 STALE_LOG_WARN = 900           # Warn if the MMDVM log has not been written for 15 min
 BOOT_NOTICE_ATTEMPTS = 5
@@ -379,6 +380,14 @@ class MMDVMMonitor:
             time.sleep(BOOT_NOTICE_INTERVAL)
         logger.error("Boot notice could not be delivered, giving up")
 
+    def _boot_sequence(self, conf: Dict):
+        try:
+            network_ok = self.check_network()
+            self._wait_for_clock_sync(conf)
+            self._send_boot_notice(conf, network_ok)
+        except Exception as e:
+            logger.error("Boot notice failed: %s", e)
+
     def _proc_mem_rss_kb(self) -> str:
         try:
             with open("/proc/%d/status" % os.getpid(), "r", encoding="utf-8") as fh:
@@ -399,10 +408,11 @@ class MMDVMMonitor:
             logger.warning("No MMDVM log found in %s yet (MMDVMHost may not have written one)",
                            log_dir)
 
-        network_ok = self.check_network()
-        if conf.get('boot_push_enabled', True):
-            self._wait_for_clock_sync(conf)
-            self._send_boot_notice(conf, network_ok)
+        # Network/clock waits run beside the tail loop so no QSO is missed at boot
+        # 启动通知放后台线程：等网络、等校时期间照常监控日志
+        if conf.get('boot_push_enabled', True) and PushService.has_channel(conf):
+            threading.Thread(target=self._boot_sequence, args=(conf,),
+                             name="boot-notice", daemon=True).start()
 
         logger.info("%s Monitor ready, tailing logs...", VERSION)
         last_mem_check = time.time()
@@ -562,6 +572,7 @@ class MMDVMMonitor:
 
         except Exception as e:
             logger.error("Tail log error: %s", e)
+            time.sleep(TAIL_ERROR_DELAY)  # no busy reopen | 避免空转
 
     def _on_push_done(self, future, event: Dict[str, Any]):
         """Release the dedup entry when delivery failed | 推送失败时释放去重记录"""

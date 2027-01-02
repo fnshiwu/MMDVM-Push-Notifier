@@ -11,6 +11,12 @@ if [[ $confirm != [yY] && $confirm != [yY][eE][sS] ]]; then
     exit 1
 fi
 
+# Put a read-only Pi-Star root back the way we found it, however we exit
+# 原本只读的根分区，无论如何退出都恢复只读
+if awk '$2=="/"{o=$4} END{exit o !~ /(^|,)ro(,|$)/}' /proc/mounts; then
+    trap 'sync; sudo mount -o remount,ro / 2>/dev/null' EXIT
+fi
+
 # 1) Get write permission | 获取写入权限
 echo "1. Requesting disk write permission..."
 sudo mount -o remount,rw / 2>/dev/null
@@ -36,13 +42,16 @@ sudo systemctl daemon-reload
 echo "3. Removing files..."
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 INSTALL_DIR="/home/pi-star/MMDVM-Push-Notifier"
-ADMIN_LINK="/var/www/dashboard/admin/push_admin.php"
 CONFIG_FILE="/etc/mmdvm_push.json"
 
-if [ -L "$ADMIN_LINK" ] || [ -f "$ADMIN_LINK" ]; then
-    sudo rm -f "$ADMIN_LINK"
-    echo "   - Removed $ADMIN_LINK"
-fi
+for root in /var/www/dashboard /var/www/html /var/www; do
+    for link in "$root/admin/push_admin.php" "$root/push_admin.php"; do
+        if [ -L "$link" ]; then
+            sudo rm -f "$link"
+            echo "   - Removed $link"
+        fi
+    done
+done
 
 # Revert nav injection | 还原导航注入
 # Restore from the backup BEFORE deleting backups (the old order deleted the

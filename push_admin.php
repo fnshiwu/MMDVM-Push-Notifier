@@ -395,7 +395,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
     } elseif ($action === 'update') {
-        $updateLog = sys_get_temp_dir() . '/mmdvm_push_update.log';
+        $updateLog = (string)tempnam(sys_get_temp_dir(), 'mmdvm_push_update_');
         @exec(sudo_cmd(escapeshellarg($updateScript)) . ' > ' . escapeshellarg($updateLog) . ' 2>&1 &');
         $msg = $t['updating'];
 
